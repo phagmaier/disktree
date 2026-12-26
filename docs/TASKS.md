@@ -36,7 +36,7 @@ DT-001 and DT-002 don't depend on each other. Both can overturn a decision, so t
 
 - [ ] DT-005 — Largest tab, details, hover and full keyboard control
   - Spec: Look and layout · Depends on: DT-003
-  - The panel's space is already reserved, beside the map or under it below 1000 px. Still missing from DT-001's shell: reduced motion (eframe doesn't report the desktop's setting), a path bar that copes with paths wider than the map, and header text that doesn't overlap below about 600 px.
+  - The panel's space is already reserved, beside the map or under it below 1000 px. Still missing from DT-001's shell: reduced motion (eframe doesn't report the desktop's setting), a path bar that copes with paths wider than the map, and header text that doesn't overlap below about 640 px.
   - Done when: every map action works from the keyboard with visible focus, and selecting a list row reveals it on the map.
 
 - [ ] DT-006 — Changed tab
