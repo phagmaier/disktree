@@ -1,7 +1,10 @@
+use std::sync::Arc;
+
 use eframe::egui::{
     self, CentralPanel, Color32, Context, Id, Key, Painter, Rect, Role, Sense, Stroke, StrokeKind,
     Ui, WidgetInfo, pos2, vec2,
 };
+use jiff::{ZonedDateTime, tz::TimeZone};
 
 use crate::{
     format,
@@ -56,10 +59,12 @@ struct KindTotal {
 }
 
 pub struct App {
-    tree: Tree,
+    tree: Arc<Tree>,
     usage: Usage,
     status: Status,
+    saved_day: Option<String>,
     limits: Option<Limits>,
+    notice: Option<String>,
     scan: Option<Scan>,
     waiting: Option<Update>,
     place: String,
@@ -109,10 +114,12 @@ impl App {
         let mut app = Self {
             map: Map::new(tree.nearest(&place)),
             stripes: Stripes::new(ctx),
-            tree,
+            tree: Arc::new(tree),
             usage,
             status,
+            saved_day: None,
             limits: None,
+            notice: None,
             scan,
             waiting: None,
             place,
@@ -154,9 +161,18 @@ impl App {
     }
 
     pub fn show_update(&mut self, update: Update) {
-        self.tree = update.tree;
         self.usage = update.usage;
         self.limits = update.limits;
+        self.notice = update.notice;
+        self.saved_day = update.saved_on.map(|taken| {
+            let taken = ZonedDateTime::new(taken, TimeZone::system());
+            format::day(&taken, &ZonedDateTime::now())
+        });
+        if Arc::ptr_eq(&self.tree, &update.tree) {
+            self.status = Status::Scan(update.progress);
+            return;
+        }
+        self.tree = update.tree;
         let focus = self.tree.nearest(&self.place);
         if update.progress == Progress::Finished {
             self.place = self.tree.path(focus);
@@ -183,6 +199,10 @@ impl App {
 
     pub fn is_scanned(&self) -> bool {
         self.status == Status::Scan(Progress::Finished)
+    }
+
+    pub fn shows_saved_scan(&self) -> bool {
+        self.saved_day.is_some()
     }
 
     pub fn draw(&mut self, ui: &mut Ui) {
@@ -274,8 +294,9 @@ impl App {
 
         self.capacity_bar(painter, left, right);
         let mut bottom = self.legend(painter, left, right);
-        if let Some(limits) = &self.limits {
-            let galley = text::wrap(painter, &limits_text(limits), BODY, right - left);
+        let limits = self.limits.as_ref().map(limits_text);
+        for paragraph in self.notice.iter().chain(&limits) {
+            let galley = text::wrap(painter, paragraph, BODY, right - left);
             let height = galley.size().y;
             painter.galley(pos2(left, bottom + NOTICE_GAP), galley, INK);
             bottom += NOTICE_GAP + height;
@@ -284,13 +305,17 @@ impl App {
     }
 
     fn status_text(&self) -> String {
-        match &self.status {
-            Status::Sample => "Sample data".to_owned(),
-            Status::Scan(Progress::Scanning { share: None }) => "Scanning".to_owned(),
-            Status::Scan(Progress::Scanning { share: Some(share) }) => {
-                format!("Scanning, {:.0}%", (share * 100.0).floor())
-            }
-            Status::Scan(Progress::Finished) => "Up to date".to_owned(),
+        let share = match self.status {
+            Status::Sample => return "Sample data".to_owned(),
+            Status::Scan(Progress::Finished) => return "Up to date".to_owned(),
+            Status::Scan(Progress::Scanning { share }) => share,
+        };
+        let percent = share.map(|share| format!("{:.0}%", (share * 100.0).floor()));
+        match (&self.saved_day, percent) {
+            (Some(day), Some(percent)) => format!("From {day}, refreshing {percent}"),
+            (Some(day), None) => format!("From {day}, refreshing"),
+            (None, Some(percent)) => format!("Scanning, {percent}"),
+            (None, None) => "Scanning".to_owned(),
         }
     }
 

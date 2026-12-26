@@ -1,7 +1,7 @@
 use std::{env, fs, process::Command, time::Instant};
 
 use disktree::{
-    scan::{Progress, Scan, Update},
+    scan::{Progress, Scan, Store, Update},
     tree::Tree,
 };
 
@@ -15,7 +15,7 @@ fn main() {
     let paths: Vec<_> = arguments.collect();
 
     let started = Instant::now();
-    let scan = Scan::start(command, || {});
+    let scan = Scan::start(command, Store::of_user(), || {});
     let mut last = None;
     while last
         .as_ref()

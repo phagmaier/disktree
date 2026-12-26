@@ -1,6 +1,7 @@
 mod assemble;
 mod latest;
 mod limited;
+mod store;
 mod usage;
 
 use std::{
@@ -21,14 +22,18 @@ use disktree_scanner::{
     host::{self, Mount},
     protocol::{Message, Subvolume},
 };
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 
 pub use self::{
     assemble::{Leaves, assemble},
+    store::Store,
     usage::Usage,
 };
 use self::{
     latest::{Reader, Writer, latest},
     limited::{Listing, Walk},
+    store::{Saved, Unusable},
 };
 use crate::{
     kinds,
@@ -47,7 +52,7 @@ pub enum Progress {
     Finished,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     pub reason: String,
     pub unreadable_folders: usize,
@@ -55,10 +60,12 @@ pub struct Limits {
 }
 
 pub struct Update {
-    pub tree: Tree,
+    pub tree: Arc<Tree>,
+    pub saved_on: Option<Timestamp>,
     pub usage: Usage,
     pub progress: Progress,
     pub limits: Option<Limits>,
+    pub notice: Option<String>,
 }
 
 pub struct Scan {
@@ -69,10 +76,14 @@ pub struct Scan {
 
 impl Scan {
     pub fn installed(notify: impl Fn() + Send + Sync + 'static) -> Self {
-        Self::start(Command::new(SCANNER), notify)
+        Self::start(Command::new(SCANNER), Store::of_user(), notify)
     }
 
-    pub fn start(command: Command, notify: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn start(
+        command: Command,
+        store: Store,
+        notify: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let (writer, updates) = latest();
         let stop = Arc::new(AtomicBool::new(false));
         let scanner = Arc::new(Mutex::new(None));
@@ -83,6 +94,10 @@ impl Scan {
             scanner: scanner.clone(),
             kinds: kinds::known_folders(&home()),
             mounts: host::mounts().unwrap_or_default(),
+            store,
+            started: Timestamp::now(),
+            shown: None,
+            unusable: None,
         };
         thread::spawn(move || worker.run(command));
         Self {
@@ -128,6 +143,16 @@ struct Worker {
     scanner: Arc<Mutex<Option<Child>>>,
     kinds: Vec<(String, Kind)>,
     mounts: Vec<Mount>,
+    store: Store,
+    started: Timestamp,
+    shown: Option<Shown>,
+    unusable: Option<Unusable>,
+}
+
+struct Shown {
+    tree: Arc<Tree>,
+    taken: Timestamp,
+    limits: Option<Limits>,
 }
 
 #[derive(Default)]
@@ -158,18 +183,74 @@ impl Received {
 }
 
 impl Worker {
-    fn run(self, command: Command) {
-        self.send(Update {
-            tree: self.tree(&Items::default()),
-            usage: self.usage(),
-            progress: Progress::Scanning { share: None },
-            limits: None,
-        });
+    fn run(mut self, command: Command) {
+        self.send_partial(&Items::default(), None, None);
+        match self.store.load() {
+            Ok(Some(Saved {
+                tree,
+                taken,
+                limits,
+            })) => {
+                let shown = Shown {
+                    tree: Arc::new(tree),
+                    taken,
+                    limits,
+                };
+                self.send(self.refreshing(&shown, None, None));
+                self.shown = Some(shown);
+            }
+            Ok(None) => {}
+            Err(unusable) => self.unusable = Some(unusable),
+        }
         if let Err(reason) = self.full_scan(command)
             && !self.stop.load(Ordering::Relaxed)
         {
             self.limited_scan(reason);
         }
+    }
+
+    fn refreshing(&self, shown: &Shown, share: Option<f32>, notice: Option<String>) -> Update {
+        Update {
+            tree: shown.tree.clone(),
+            saved_on: Some(shown.taken),
+            usage: self.usage(),
+            progress: Progress::Scanning { share },
+            limits: shown.limits.clone(),
+            notice,
+        }
+    }
+
+    fn send_partial(&self, items: &Items, share: Option<f32>, limits: Option<Limits>) {
+        self.send(Update {
+            tree: Arc::new(self.tree(items)),
+            saved_on: None,
+            usage: self.usage(),
+            progress: Progress::Scanning { share },
+            limits,
+            notice: self
+                .unusable
+                .as_ref()
+                .map(|unusable| format!("{unusable} This scan will replace it.")),
+        });
+    }
+
+    fn finish(&self, items: &Items, usage: Usage, limits: Option<Limits>) {
+        let tree = self.tree(items);
+        let notice = match self.store.save(&tree, self.started, limits.as_ref()) {
+            Ok(()) => self
+                .unusable
+                .as_ref()
+                .map(|unusable| format!("{unusable} This scan replaced it.")),
+            Err(error) => Some(format!("This scan couldn't be saved: {error}.")),
+        };
+        self.send(Update {
+            tree: Arc::new(tree),
+            saved_on: None,
+            usage,
+            progress: Progress::Finished,
+            limits,
+            notice,
+        });
     }
 
     fn launch(&self, mut command: Command) -> Result<ChildStdout, String> {
@@ -216,12 +297,7 @@ impl Worker {
         let other = usage.used.saturating_sub(items.placed_bytes());
         let other = items.add(ROOT_ITEM, OTHER, other);
         items.describe(other, Kind::System, false);
-        self.send(Update {
-            tree: self.tree(&items),
-            usage,
-            progress: Progress::Finished,
-            limits: None,
-        });
+        self.finish(&items, usage, None);
         Ok(())
     }
 
@@ -240,50 +316,52 @@ impl Worker {
                 pause = FIRST_LOOK;
                 continue;
             }
-            let (plan, leaves, share) = {
-                let received = received.lock().unwrap();
-                (
-                    received.plan.clone(),
-                    received.leaves.clone(),
-                    received.share(),
-                )
-            };
-            let tree = self.tree(&assemble(&plan, &leaves));
-            if finished.load(Ordering::Relaxed) {
-                return;
+            if let Some(shown) = &self.shown {
+                let share = received.lock().unwrap().share();
+                self.send(self.refreshing(shown, share, None));
+            } else {
+                let (plan, leaves, share) = {
+                    let received = received.lock().unwrap();
+                    (
+                        received.plan.clone(),
+                        received.leaves.clone(),
+                        received.share(),
+                    )
+                };
+                let items = assemble(&plan, &leaves);
+                if finished.load(Ordering::Relaxed) {
+                    return;
+                }
+                self.send_partial(&items, share, None);
             }
-            self.send(Update {
-                tree,
-                usage: self.usage(),
-                progress: Progress::Scanning { share },
-                limits: None,
-            });
             pause = next_pause(started.elapsed());
         }
     }
 
     fn limited_scan(&self, reason: String) {
-        let update = |listing: &Listing, progress: Progress| {
-            let usage = self.usage();
-            let is_finished = progress == Progress::Finished;
-            Update {
-                tree: self.tree(&listing.items),
-                usage,
-                progress,
-                limits: Some(Limits {
-                    reason: reason.clone(),
-                    unreadable_folders: listing.unreadable_folders,
-                    unreadable_bytes: (is_finished && listing.unreadable_folders > 0)
-                        .then(|| usage.least_unread(listing.found))
-                        .flatten(),
-                }),
-            }
+        if let Some(shown) = &self.shown {
+            let notice = format!("This refresh is limited. {reason}");
+            self.send(self.refreshing(shown, None, Some(notice)));
+        }
+        let limits = |listing: &Listing, unreadable_bytes| Limits {
+            reason: reason.clone(),
+            unreadable_folders: listing.unreadable_folders,
+            unreadable_bytes,
         };
-        let listing = Walk::of_disk(&self.mounts).run(&self.stop, next_pause, |listing| {
-            self.send(update(listing, Progress::Scanning { share: None }));
+        let pause = |work| match self.shown {
+            Some(_) => Duration::MAX,
+            None => next_pause(work),
+        };
+        let listing = Walk::of_disk(&self.mounts).run(&self.stop, pause, |listing| {
+            self.send_partial(&listing.items, None, Some(limits(listing, None)));
         });
         if !self.stop.load(Ordering::Relaxed) {
-            self.send(update(&listing, Progress::Finished));
+            let usage = self.usage();
+            let unreadable_bytes = (listing.unreadable_folders > 0)
+                .then(|| usage.least_unread(listing.found))
+                .flatten();
+            let limits = limits(&listing, unreadable_bytes);
+            self.finish(&listing.items, usage, Some(limits));
         }
     }
 

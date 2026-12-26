@@ -1,3 +1,5 @@
+mod packed;
+
 use std::{cmp::Reverse, ops::Range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

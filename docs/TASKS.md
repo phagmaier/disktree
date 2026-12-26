@@ -4,27 +4,23 @@ Spec: [SPEC.md](SPEC.md)
 
 ## Status
 
-- Next: DT-004
-- Last done: DT-003
-- To try a real scan without installing the module, build with `cargo build --release --workspace --examples` and pass `scanner/run-with-access.sh` to the `scan_report` or `zoom_frames` example. The module's own check is `nix build .#checks.x86_64-linux.module`.
-
-## M1 — Prove the look and the speed
-
-- [ ] DT-004 — Open instantly from the saved scan
-  - Spec: Scanning
-  - Done when: a second launch shows the map within one second; an interrupted refresh keeps the old scan; a damaged saved scan is reported and replaced by a fresh one; and a refresh keeps the user's place and selection.
+- Next: DT-005
+- Last done: DT-004
+- To try a real scan without installing the module, build with `cargo build --release --workspace --examples` and pass `scanner/run-with-access.sh` to the `scan_report`, `zoom_frames` or `launch_time` example. These replace the saved scan in `~/.local/state/disktree` unless `XDG_STATE_HOME` points elsewhere. The module's own check is `nix build .#checks.x86_64-linux.module`.
 
 ## M2 — Useful to browse
 
 - [ ] DT-005 — Largest tab, details, hover and full keyboard control
   - Spec: Look and layout
-  - The panel's space is already reserved, beside the map or under it below 1000 px. Still missing from DT-001's shell: reduced motion (eframe doesn't report the desktop's setting), a path bar that copes with paths wider than the map, and header text that doesn't overlap below about 640 px.
-  - The scanner doesn't send listed sizes yet; the detail panel needs them.
+  - The panel's space is already reserved, beside the map or under it below 1000 px. Still missing from DT-001's shell: reduced motion (eframe doesn't report the desktop's setting), a path bar that copes with paths wider than the map, and header text that doesn't overlap below about 735 px while refreshing (650 px otherwise).
+  - Nothing can be selected yet, so DT-004 could only keep the open folder through a refresh. Keep the selection too, falling back as the open folder does.
+  - The scanner doesn't send listed sizes yet; the detail panel needs them. Adding them to saved scans needs a new `VERSION` in `src/scan/store.rs`.
   - Zooming real data averaged 60.6 fps, but 22 of 999 frames took over 20 ms (worst 67 ms) where sample data had none. Find the cause before adding more to each frame.
   - Done when: every map action works from the keyboard with visible focus, and selecting a list row reveals it on the map.
 
 - [ ] DT-006 — Changed tab
-  - Spec: Changed · Depends on: DT-004
+  - Spec: Changed
+  - Only `latest.scan` is kept so far (`src/scan/store.rs`, about 53 MB on `nix-desktop`). It records its start time and whether it was limited; limited scans count sizes before compression, so comparing one with a full scan would show false growth.
   - Done when: fixtures with added, grown, shrunk and deleted items list the right amounts; opening twice in a day keeps the older comparison; and scans past 30 days are removed.
 
 - [ ] DT-007 — Kinds and the Reclaim tab

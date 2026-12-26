@@ -4,7 +4,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use disktree::{APP_ID, app::App, scan::Scan, window_options};
+use disktree::{
+    APP_ID,
+    app::App,
+    scan::{Scan, Store},
+    window_options,
+};
 use eframe::egui::{Ui, ViewportCommand};
 
 const STOPS: [&str; 8] = [
@@ -113,9 +118,9 @@ fn main() -> eframe::Result {
             Ok(Box::new(Drive {
                 scanned: scanner.is_some(),
                 app: match scanner {
-                    Some(program) => {
-                        App::scanning(ctx, |notify| Scan::start(Command::new(program), notify))
-                    }
+                    Some(program) => App::scanning(ctx, |notify| {
+                        Scan::start(Command::new(program), Store::of_user(), notify)
+                    }),
                     None => App::sample(ctx),
                 },
                 opened: now,

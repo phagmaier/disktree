@@ -98,6 +98,16 @@ self:
         machine.sleep(3)
         machine.succeed(as_alice(f"{window} grim /tmp/window.png"))
         machine.copy_from_machine("/tmp/window.png")
+        saved = "/home/alice/.local/state/disktree/latest.scan"
+        machine.wait_for_file(saved, timeout=60)
+        machine.succeed(as_alice(f"{message} [app_id=disktree] kill"))
+        machine.wait_until_fails("pgrep disktree", timeout=10)
+
+    with subtest("The scan is saved for alice only and the next launch replaces it"):
+        assert machine.succeed(f"stat -c '%a %U' {saved}").strip() == "600 alice"
+        first = machine.succeed(f"stat -c %i {saved}")
+        machine.succeed(as_alice(f"{window} disktree >/tmp/disktree.log 2>&1 &"))
+        machine.wait_until_succeeds(f"test $(stat -c %i {saved}) != {first.strip()}", timeout=60)
         machine.succeed(as_alice(f"{message} [app_id=disktree] kill"))
         machine.wait_until_fails("pgrep disktree", timeout=10)
   '';

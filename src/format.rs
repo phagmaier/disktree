@@ -1,3 +1,5 @@
+use jiff::ZonedDateTime;
+
 const GIGABYTE: f64 = 1e9;
 const MEGABYTE: f64 = 1e6;
 const KILOBYTE: f64 = 1e3;
@@ -19,9 +21,31 @@ pub fn whole_gigabytes(bytes: u64) -> String {
     format!("{:.0} GB", bytes as f64 / GIGABYTE)
 }
 
+pub fn day(date: &ZonedDateTime, today: &ZonedDateTime) -> String {
+    let pattern = if date.year() == today.year() {
+        "%-d %b"
+    } else {
+        "%-d %b %Y"
+    };
+    date.strftime(pattern).to_string()
+}
+
 #[cfg(test)]
 mod tests {
+    use jiff::{Timestamp, tz::TimeZone};
+
     use super::*;
+
+    #[test]
+    fn dates_name_the_year_only_when_it_differs() {
+        let at = |text: &str| {
+            let timestamp: Timestamp = text.parse().unwrap();
+            ZonedDateTime::new(timestamp, TimeZone::UTC)
+        };
+        let today = at("2027-01-02T12:00:00Z");
+        assert_eq!(day(&at("2027-01-01T12:00:00Z"), &today), "1 Jan");
+        assert_eq!(day(&at("2026-12-19T12:00:00Z"), &today), "19 Dec 2026");
+    }
 
     #[test]
     fn small_files_never_read_as_nothing() {

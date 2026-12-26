@@ -1,0 +1,157 @@
+use std::{
+    fs::{self, File},
+    path::Path,
+    process::Command,
+    sync::mpsc::{self, Receiver},
+    time::Duration,
+};
+
+use disktree::scan::{Progress, Scan, Store, Update};
+use disktree_scanner::protocol::{Message, Record, Subvolume, TOP_LEVEL};
+use tempfile::TempDir;
+
+const FILE_BYTES: u64 = 4_000_000;
+
+fn plan(leaves: Vec<u32>) -> Message {
+    Message::Plan(vec![Subvolume {
+        id: TOP_LEVEL,
+        place: None,
+        leaves,
+    }])
+}
+
+fn leaf(id: u32, inode: u64, name: &str) -> Message {
+    let mut records = Vec::new();
+    Record::Name {
+        inode,
+        parent: 256,
+        name: name.as_bytes(),
+    }
+    .encode(&mut records);
+    Record::Extent {
+        inode,
+        address: Some(inode * 4096),
+        bytes: FILE_BYTES,
+    }
+    .encode(&mut records);
+    Message::Leaf { id, records }
+}
+
+fn scanner_sending(folder: &Path, messages: &[Message], then: &str) -> Command {
+    let path = folder.join("messages");
+    let mut file = File::create(&path).unwrap();
+    for message in messages {
+        message.write(&mut file).unwrap();
+    }
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(format!("cat \"$0\"; {then}"))
+        .arg(path);
+    command
+}
+
+fn complete_scanner(folder: &Path, file: &str) -> Command {
+    let messages = [plan(vec![0]), leaf(0, 257, file), Message::Done];
+    scanner_sending(folder, &messages, "true")
+}
+
+fn stuck_scanner(folder: &Path) -> Command {
+    let messages = [plan(vec![0, 1]), leaf(0, 257, "partial")];
+    scanner_sending(folder, &messages, "exec sleep 985.5")
+}
+
+fn until(scan: &Scan, is_wanted: impl Fn(&Update) -> bool) -> Update {
+    std::iter::from_fn(|| scan.wait())
+        .find(is_wanted)
+        .expect("the scan ended first")
+}
+
+fn finish(folder: &TempDir, file: &str) -> Update {
+    let store = Store::in_folder(folder.path().join("saved"));
+    let scan = Scan::start(complete_scanner(folder.path(), file), store, || {});
+    until(&scan, |update| update.progress == Progress::Finished)
+}
+
+fn start_stuck(folder: &TempDir) -> (Scan, Receiver<()>) {
+    let store = Store::in_folder(folder.path().join("saved"));
+    let (alive, worker) = mpsc::channel::<()>();
+    let scan = Scan::start(stuck_scanner(folder.path()), store, move || {
+        let _ = &alive;
+    });
+    (scan, worker)
+}
+
+fn has_partial_results(update: &Update) -> bool {
+    update.progress == Progress::Scanning { share: Some(0.5) }
+}
+
+fn saved_file(folder: &TempDir) -> std::path::PathBuf {
+    folder.path().join("saved/latest.scan")
+}
+
+#[test]
+fn the_next_launch_shows_the_saved_scan_until_the_refresh_is_complete() {
+    let folder = tempfile::tempdir().unwrap();
+    let first = finish(&folder, "first");
+    assert_eq!(first.saved_on, None);
+
+    let (scan, _worker) = start_stuck(&folder);
+    let saved = until(&scan, |update| update.saved_on.is_some());
+    let found = saved.tree.find("/first").unwrap();
+    assert_eq!(saved.tree.node(found).bytes, FILE_BYTES);
+    let refreshing = until(&scan, has_partial_results);
+    assert!(refreshing.saved_on.is_some());
+    assert!(refreshing.tree.find("/first").is_some());
+    assert_eq!(refreshing.tree.find("/partial"), None);
+    drop(scan);
+
+    let second = finish(&folder, "second");
+    assert!(second.tree.find("/second").is_some());
+    assert_eq!(second.tree.find("/first"), None);
+    assert_eq!(second.notice, None);
+}
+
+#[test]
+fn an_interrupted_refresh_keeps_the_saved_scan() {
+    let folder = tempfile::tempdir().unwrap();
+    finish(&folder, "first");
+    let before = fs::read(saved_file(&folder)).unwrap();
+
+    let (scan, worker) = start_stuck(&folder);
+    until(&scan, has_partial_results);
+    drop(scan);
+    let ended = worker.recv_timeout(Duration::from_secs(20));
+    assert_eq!(ended, Err(mpsc::RecvTimeoutError::Disconnected));
+    assert_eq!(fs::read(saved_file(&folder)).unwrap(), before);
+}
+
+#[test]
+fn a_damaged_saved_scan_is_reported_and_replaced() {
+    let folder = tempfile::tempdir().unwrap();
+    finish(&folder, "first");
+    let mut bytes = fs::read(saved_file(&folder)).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(saved_file(&folder), bytes).unwrap();
+
+    let (scan, _worker) = start_stuck(&folder);
+    let first_scan = until(&scan, has_partial_results);
+    assert_eq!(first_scan.saved_on, None);
+    assert!(first_scan.tree.find("/partial").is_some());
+    let notice = first_scan.notice.unwrap();
+    assert!(notice.contains("saved scan was damaged"), "{notice}");
+    drop(scan);
+
+    let replacement = finish(&folder, "second");
+    let notice = replacement.notice.unwrap();
+    assert!(notice.contains("saved scan was damaged"), "{notice}");
+    assert_eq!(finish(&folder, "third").notice, None);
+}
+
+#[test]
+fn a_scan_that_cannot_be_saved_says_so() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("saved"), "in the way").unwrap();
+    let notice = finish(&folder, "first").notice.unwrap();
+    assert!(notice.contains("couldn't be saved"), "{notice}");
+}

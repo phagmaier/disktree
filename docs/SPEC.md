@@ -33,15 +33,16 @@ Excluded: background services or timers, SSH and remote scanning, network shares
 ### Scanning
 
 - Nothing runs unless the window is open. Closing it stops the scanner too.
-- On launch the last saved scan appears immediately, labelled with its date, while a refresh runs. New results replace it without moving the user's place or selection. If the open folder no longer exists, the view moves to its nearest surviving parent.
+- On launch the last saved scan appears immediately, labelled with its date ("From 19 Dec, refreshing 40%"), while a refresh runs. Free and used space are always current. New results replace it without moving the user's place or selection. If the open folder no longer exists, the view moves to its nearest surviving parent.
 - The first launch has no saved scan, so the map fills in as folders are measured. Items whose parent folder hasn't been read yet are left out until it has.
 - A scan covers the root btrfs filesystem across its mounted subvolumes, plus `/boot`. Pseudo filesystems, network mounts and removable disks are skipped.
 - Each file's size is what it occupies on disk after compression. Hard links and shared extents count once, for the first name found; names in the Nix store's `.links` folder give way to the package that uses the file. The detail panel also gives the listed size when it differs.
 - Space that btrfs reports as used but no file accounts for (metadata, deleted files still held open) shows as "Other" instead of being hidden.
 - Full access comes from a separate read-only scanner; see [ADR 0001](adr/0001-on-demand-scanner.md). If the scanner isn't installed or fails, the app scans what the user can read, says so, and shows an "Unreadable" amount. Compressed sizes are then unavailable, and the app says that too. The amount is the file data btrfs reports minus what could be read, so it is a minimum: readable files are measured before compression. When they already add up to more than that data, as on `nix-desktop`, the number of unreadable folders is shown instead.
 - Every refresh reads all of btrfs's metadata straight from the disk; see [ADR 0003](adr/0003-read-metadata-directly.md). Whatever is missing from the new scan was deleted. Changes from the last 30 seconds or so may not appear yet.
-- An interrupted scan never replaces the saved one.
-- Saved scans hold file names from the whole disk, so they are readable only by the user.
+- An interrupted scan never replaces the saved one. A completed limited scan does, and keeps its limits with it.
+- A saved scan that is damaged, unreadable or from another version of the app is reported and replaced by the next completed scan. A scan that can't be saved is reported too.
+- Saved scans hold file names from the whole disk, so they are readable only by the user. They live in `~/.local/state/disktree`, outside the caches that Reclaim offers to remove.
 
 ### Changed
 

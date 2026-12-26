@@ -1,13 +1,14 @@
 use std::{
     fs,
     process::Command,
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
 
 use disktree::{
     app::App,
-    scan::{Limits, Progress, Scan, Update, Usage},
+    scan::{Limits, Progress, Scan, Store, Update, Usage},
     tree::{Items, Kind, ROOT_ITEM, Tree},
 };
 use eframe::egui::{CentralPanel, Context, Frame, RawInput, Rect, Shape, pos2};
@@ -49,7 +50,8 @@ fn update(folders: &[&str], progress: Progress, limits: Option<Limits>) -> Updat
     let other = items.add(ROOT_ITEM, "Other", 5_000_000_000);
     items.describe(other, Kind::System, false);
     Update {
-        tree: Tree::new(&items, &[]),
+        tree: Arc::new(Tree::new(&items, &[])),
+        saved_on: None,
         usage: Usage {
             capacity: 900_000_000_000,
             used: 200_000_000_000,
@@ -58,7 +60,12 @@ fn update(folders: &[&str], progress: Progress, limits: Option<Limits>) -> Updat
         },
         progress,
         limits,
+        notice: None,
     }
+}
+
+fn nothing_saved() -> Store {
+    Store::in_folder("/dev/null/disktree".into())
 }
 
 #[test]
@@ -112,7 +119,7 @@ fn a_scanner_that_fails_midway_starts_the_limited_scan() {
 }
 
 fn fallback_reason(command: Command) -> String {
-    let scan = Scan::start(command, || {});
+    let scan = Scan::start(command, nothing_saved(), || {});
     std::iter::from_fn(|| scan.wait())
         .find_map(|update| update.limits)
         .unwrap()
@@ -141,7 +148,7 @@ fn new_results_keep_the_open_folder_or_its_nearest_surviving_parent() {
 fn idle_scan() -> Scan {
     let mut command = Command::new("sleep");
     command.arg("987.25");
-    let scan = Scan::start(command, || {});
+    let scan = Scan::start(command, nothing_saved(), || {});
     scan.wait();
     scan
 }
@@ -157,7 +164,7 @@ fn is_running(argument: &str) -> bool {
 fn closing_the_window_stops_the_scanner() {
     let mut command = Command::new("sleep");
     command.arg("986.75");
-    let scan = Scan::start(command, || {});
+    let scan = Scan::start(command, nothing_saved(), || {});
     let deadline = Instant::now() + Duration::from_secs(5);
     while !is_running("986.75") {
         assert!(Instant::now() < deadline, "the scanner never started");
@@ -165,4 +172,26 @@ fn closing_the_window_stops_the_scanner() {
     }
     drop(scan);
     assert!(!is_running("986.75"));
+}
+
+#[test]
+fn a_refresh_leaves_the_users_place_alone() {
+    let ctx = Context::default();
+    let mut app = App::scanning(&ctx, |_| idle_scan());
+    let saved = update(&["srv", "var"], Progress::Scanning { share: None }, None);
+    let tree = saved.tree.clone();
+    let saved_on = Some("2020-12-19T12:00:00Z".parse().unwrap());
+    app.show_update(Update { saved_on, ..saved });
+    app.zoom_to("/var", 0.0);
+    app.show_update(Update {
+        tree,
+        saved_on,
+        ..update(&[], Progress::Scanning { share: Some(0.4) }, None)
+    });
+    assert_eq!(app.open_folder(), "/var");
+    let text = shown_text(&mut app, &ctx);
+    assert!(text.contains("From 19 Dec 2020, refreshing 40%"), "{text}");
+    app.show_update(update(&["srv", "var"], Progress::Finished, None));
+    assert_eq!(app.open_folder(), "/var");
+    assert!(shown_text(&mut app, &ctx).contains("Up to date"));
 }
