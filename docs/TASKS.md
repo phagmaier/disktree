@@ -4,23 +4,17 @@ Spec: [SPEC.md](SPEC.md)
 
 ## Status
 
-- Next: DT-002
-- Last done: DT-001
+- Next: DT-003
+- Last done: DT-002
 
 ## M1 — Prove the look and the speed
 
-DT-002 can overturn a decision, so it comes before everything else.
-
-- [ ] DT-002 — Measure the ways to scan on the real disk
-  - Spec: Scanning, Open questions · ADR 0001
-  - A throwaway read-only program compares an ordinary folder walk, a walk in inode order, reading all btrfs metadata, and reading only what changed. Include disktree 1.5.0 as the baseline.
-  - Cold runs need the file cache dropped, which slows the machine for a while: ask the user first.
-  - Done when: cold and warm times on `nix-desktop` are recorded in the spec with a target figure; totals are compared with btrfs's own; and the refresh method is chosen, including how deletions are noticed.
-
 - [ ] DT-003 — Scan the real disk and show it
-  - Spec: Scanning, Packaging · Depends on: DT-002
+  - Spec: Scanning, Packaging · ADR 0001, ADR 0003
   - Includes the scanner, the NixOS module and the limited fallback.
-  - Done when: the size and total acceptance checks pass on `nix-desktop`; links, shared extents, compressed files and unreadable folders have fixture tests; closing the window leaves no process; and without the module the app reports what it can't see.
+  - Check that `nix-laptop` has one btrfs device with `single` or `DUP` metadata; the direct read supports nothing else.
+  - Entries arrive in disk order, so filling the map during the first scan must cope with items whose parent folder hasn't been read yet.
+  - Done when: the size, total and refresh time acceptance checks pass on `nix-desktop`; a block replaced during the scan is recovered from in a test; links, shared extents, compressed files and unreadable folders have fixture tests; closing the window leaves no process; and without the module the app reports what it can't see.
 
 - [ ] DT-004 — Open instantly from the saved scan
   - Spec: Scanning · Depends on: DT-003

@@ -39,6 +39,7 @@ Excluded: background services or timers, SSH and remote scanning, network shares
 - Each file's size is what it occupies on disk after compression. Hard links and shared extents count once. The detail panel also gives the listed size when it differs.
 - Space that btrfs reports as used but no file accounts for (metadata, deleted files still held open) shows as "Other" instead of being hidden.
 - Full access comes from a separate read-only scanner; see [ADR 0001](adr/0001-on-demand-scanner.md). If the scanner isn't installed or fails, the app scans what the user can read, says so, and shows an "Unreadable" amount. Compressed sizes are then unavailable, and the app says that too.
+- Every refresh reads all of btrfs's metadata straight from the disk; see [ADR 0003](adr/0003-read-metadata-directly.md). Whatever is missing from the new scan was deleted. Changes from the last 30 seconds or so may not appear yet.
 - An interrupted scan never replaces the saved one.
 - Saved scans hold file names from the whole disk, so they are readable only by the user.
 
@@ -100,6 +101,7 @@ Chosen by the user: Blocks, the five features, no background process, pre-approv
 Delegated to the agent:
 
 - Rust throughout, with egui for the interface: [ADR 0002](adr/0002-rust-and-egui.md).
+- Read metadata directly and in full on every refresh: [ADR 0003](adr/0003-read-metadata-directly.md).
 - Keep the name `disktree`. No code is taken from the existing project.
 - Keep a saved scan per day for 30 days, so Changed always has a comparison and storage stays bounded.
 
@@ -109,7 +111,7 @@ Delegated to the agent:
 - A completed scan's total matches the used space btrfs reports to within 1%, counting "Other".
 - For a sample of compressed files and folders, sizes match `compsize`.
 - Zooming holds 60 frames per second at 1920×1080 on `nix-desktop` (Intel UHD 630).
-- A cold refresh on `nix-desktop` is faster than a cold scan by disktree 1.5.0. The target figure is set by DT-002.
+- A refresh on `nix-desktop` finishes within 35 seconds, cold or warm. DT-002's trial took 25 seconds for 2.36 million inodes; disktree 1.5.0 had counted only 80,600 files when stopped after 75 seconds cold.
 - After the window closes, no disktree process remains.
 - Clicking, pressing Enter or holding for under 1.5 seconds deletes nothing. Every refusal rule has a test that tries it.
 - The space freed by a generation cleanup matches the slider's figure to within 2%.
@@ -117,4 +119,4 @@ Delegated to the agent:
 
 ## Open questions
 
-- **How much faster is asking btrfs directly?** Blocks the scanner design, not the interface. DT-002 answers it. `btrfs subvolume find-new` doesn't report deletions, so a changes-only refresh needs another way to notice them, or the scanner reads all metadata every time.
+None.
