@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>disktree prototype</title>
+<style>
+:root{--bg:#1c1c1e;--deep:#141416;--surface:#232326;--hover:#2a2a2e;--line:#36363a;--ink:#e8e6e1;--mid:#9a9894;--red:#ff4a3d;--onred:#1c1c1e;--nix:#5b8fe6;--apps:#d08a2a;--code:#1f8f63;--media:#c45fa8;--system:#85838a}
+*{box-sizing:border-box;margin:0;border-radius:0}
+html,body{height:100%}
+body{background:var(--bg);color:var(--ink);font:400 14px/1.4 Archivo,"Adwaita Sans",sans-serif;font-variant-numeric:tabular-nums;display:grid;grid-template-rows:minmax(0,1fr);overflow:hidden}
+button,input{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer;text-align:left}
+button:disabled{cursor:not-allowed}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.app{display:grid;grid-template-rows:auto minmax(0,1fr);min-height:0}
+header{padding:18px 24px 14px;display:grid;gap:12px}
+.top{display:flex;align-items:flex-end;gap:28px}
+.free{font-size:46px;font-weight:800;letter-spacing:-.03em;line-height:.95;white-space:nowrap}
+.free small{font-size:20px;font-weight:600;letter-spacing:-.01em;margin-left:8px}
+.used{color:var(--mid);line-height:1.35}
+.used b{color:var(--ink);font-weight:600}
+.spacer{flex:1}
+.scan{color:var(--mid);text-align:right;min-width:210px}
+.scan i{display:block;height:2px;background:var(--line);margin-top:6px}
+.scan i::before{content:"";display:block;height:100%;width:var(--p,0%);background:var(--ink)}
+.scan.done i{visibility:hidden}
+.primary{background:var(--red);color:var(--onred);font-weight:700;padding:10px 16px;white-space:nowrap}
+.primary:disabled{background:var(--surface);color:var(--mid)}
+.plain{border:1px solid var(--line);padding:7px 12px;font-weight:600;white-space:nowrap}
+.plain:hover:not(:disabled){background:var(--hover)}
+.plain:disabled{color:var(--mid)}
+.capacity{display:flex;height:12px;gap:2px;background:var(--bg)}
+.capacity span{min-width:3px}
+.capacity .rest{flex:1;background:var(--surface);border:1px solid var(--line)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 20px;color:var(--mid);font-size:13px}
+.legend b{color:var(--ink);font-weight:600;margin-left:5px}
+.legend i{display:inline-block;width:10px;height:10px;margin-right:7px}
+.hatch{background:repeating-linear-gradient(135deg,var(--mid) 0 2px,transparent 2px 5px)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 372px;min-height:0;border-top:1px solid var(--line)}
+.map{display:grid;grid-template-rows:44px minmax(0,1fr);min-width:0;min-height:0;padding:0 12px 12px 24px}
+.crumbs{display:flex;align-items:center;gap:2px;min-width:0;overflow:hidden;white-space:nowrap}
+.crumbs button{padding:4px 7px;color:var(--mid);font-weight:500}
+.crumbs button:first-child{margin-left:-7px}
+.crumbs button:hover{color:var(--ink)}
+.crumbs button[aria-current]{color:var(--ink);font-weight:700}
+.crumbs span{color:var(--mid)}
+.stage{position:relative;min-height:0}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+aside{display:grid;grid-template-rows:44px minmax(0,1fr) auto;min-height:0;border-left:1px solid var(--line)}
+.tabs{display:grid;grid-template-columns:repeat(4,1fr)}
+.tabs button{text-align:center;color:var(--mid);font-weight:600;border-bottom:1px solid var(--line)}
+.tabs button:hover{color:var(--ink)}
+.tabs button[aria-selected=true]{color:var(--ink);box-shadow:inset 0 -2px var(--red)}
+.panel{overflow:auto;padding:16px 20px;scrollbar-color:var(--line) transparent;scrollbar-width:thin}
+.panel h2{font-size:26px;font-weight:800;letter-spacing:-.02em;line-height:1.1}
+.panel p{color:var(--mid);margin:4px 0 12px}
+.panel h3{font-size:13px;font-weight:700;margin:20px 0 4px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;width:100%;padding:9px 0;border-bottom:1px solid var(--line)}
+button.row:hover,.row.on{background:var(--hover);box-shadow:-20px 0 var(--hover),20px 0 var(--hover)}
+.row strong{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row em{font-style:normal;font-weight:600}
+.row small{color:var(--mid);font-size:12.5px;grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row small.wrap{white-space:normal}
+.row u{grid-column:1/-1;height:3px;margin-top:6px;background:var(--line);text-decoration:none}
+.row u::before{content:"";display:block;height:100%;width:var(--w);background:var(--c)}
+.row .plain{grid-column:1/-1;justify-self:start;margin-top:8px}
+.keep{display:grid;gap:8px;margin:14px 0 6px}
+input[type=range]{width:100%;accent-color:var(--red)}
+.detail{border-top:2px solid var(--ink);background:var(--surface);padding:14px 20px 18px;display:grid;gap:4px}
+.detail strong{font-size:17px;font-weight:700;letter-spacing:-.01em;overflow-wrap:anywhere}
+.detail span{color:var(--mid);overflow-wrap:anywhere}
+.detail span b{color:var(--ink);font-weight:600}
+.detail .plain,.detail .primary{margin-top:10px;justify-self:start}
+.tip{position:absolute;pointer-events:none;background:var(--deep);border:1px solid var(--line);border-top:2px solid var(--ink);padding:9px 12px;max-width:320px;z-index:3;display:none}
+.tip b{display:block;font-weight:700;overflow-wrap:anywhere}
+.tip span{color:var(--mid);display:block;font-size:13px}
+.review{overflow:auto;border-top:1px solid var(--line);padding:26px 24px 40px}
+.review>div{max-width:920px;margin:0 auto}
+.review h1{font-size:30px;font-weight:800;letter-spacing:-.02em;margin:10px 0 4px}
+.review p{color:var(--mid);max-width:64ch}
+.review section{background:var(--surface);border-top:2px solid var(--ink);padding:14px 24px 20px;margin-top:22px}
+.review h2{font-size:17px;font-weight:700;display:flex;justify-content:space-between;gap:16px}
+.item{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:2px 18px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line)}
+.item b{grid-area:1/1;font-weight:600;overflow-wrap:anywhere}
+.item small{color:var(--mid);font-size:13px;grid-column:1}
+.item em{font-style:normal;font-weight:600;grid-area:1/2}
+.item .plain{grid-area:1/3}
+.hold{position:relative;overflow:hidden;background:#5c2420;color:#fff;font-weight:700;padding:13px 22px;margin-top:16px;user-select:none;touch-action:none}
+.hold::before{content:"";position:absolute;inset:0;background:var(--red);transform-origin:left;transform:scaleX(var(--h,0))}
+.hold span{position:relative}
+.hold.late span{color:var(--onred)}
+.notice{display:flex;align-items:center;gap:18px;background:var(--surface);border-top:2px solid var(--ink);padding:14px 24px;margin-top:22px}
+.notice div{flex:1}
+@media(max-width:1000px){main{grid-template-columns:1fr;grid-template-rows:minmax(0,1.15fr) minmax(0,1fr)}.map{padding-right:24px}aside{border-left:0;border-top:1px solid var(--line)}.top{flex-wrap:wrap;gap:12px 20px}.scan{text-align:left;min-width:0}.detail{padding:10px 20px}.free{font-size:36px}}
+</style>
+</head>
+<body>
+<div class="app" id="app"></div>
+<script>
+const COLORS={nix:'#5b8fe6',apps:'#d08a2a',code:'#1f8f63',media:'#c45fa8',system:'#85838a',mixed:'#3a3a3f'}
+const KIND_NAMES={nix:'Nix',apps:'Apps & games',code:'Projects',media:'Media',system:'System'}
+const DISK_TOTAL=918
+const TILE_INK='#121214',INK='#e8e6e1',MID='#9a9894',BG='#1c1c1e',SURFACE='#232326',LINE='#36363a',RED='#ff4a3d',DIM='#2e2e32'
+const HOLD_MS=1500
+const file=(n,s,k,extra={})=>({n,s,k,...extra})
+const dir=(n,c,extra={})=>({n,c,...extra})
+const cache=(note='Rebuilt automatically when next needed')=>({r:'cache',note})
+const build=note=>({r:'build',note})
+const SAMPLE=dir('/',[
+  dir('home',[dir('phagmaier',[
+    dir('.local',[dir('share',[
+      dir('Steam',[file('Hades II',11.8,'apps',{l:12.1}),file('Balatro',.3,'apps'),file('Hollow Knight Silksong',7.4,'apps',{d:7.4,l:8.2}),file('Proton Experimental',1.6,'apps',{l:2.4}),file('shadercache',1.9,'apps',{...cache('Games stutter briefly while it rebuilds'),d:.6})]),
+      dir('mise',[file('rust',1.9,'code',{l:3.1}),file('go',1.3,'code'),file('node',.9,'code'),file('zig',.4,'code')]),
+      file('Trash',2.3,'system',{r:'trash',note:'Files you already deleted',d:.8}),
+      file('zed',.7,'apps')],{p:'Holds app data'})],{p:'Holds app data'}),
+    dir('Projects',[
+      dir('tern',[file('target',5.2,'code',{...build('Next build takes a few minutes'),d:3.1,l:9.6}),file('assets',.6,'code'),file('.git',.4,'code'),file('src',.1,'code')]),
+      dir('photo-tools',[file('node_modules',1.4,'code',build('Reinstalled with pnpm install')),file('samples',.8,'code'),file('src',.05,'code')]),
+      dir('orbit-sim',[file('target',2.7,'code',{...build('Next build takes a few minutes'),l:4.9}),file('data',1.1,'code',{l:4.2}),file('src',.05,'code')]),
+      file('hermes',.3,'code')]),
+    dir('Videos',[
+      dir('Captures',[file('2026-12-14 session.mkv',4.6,'media',{d:4.6}),file('2026-11-02 session.mkv',2.2,'media'),file('tern-demo.mp4',.7,'media')]),
+      dir('Films',[file('Stalker (1979).mkv',4.1,'media'),file('Playtime (1967).mkv',3.2,'media')])]),
+    dir('Pictures',[file('Camera 2025',2.4,'media'),file('Camera 2024',1.7,'media'),file('Wallpapers',.6,'media')]),
+    dir('Music',[file('FLAC',2.6,'media'),file('Mixes',.5,'media')]),
+    dir('.cache',[file('uv',2.1,'apps',{...cache(),d:.9}),file('chromium',1.7,'apps',cache()),file('pnpm',1.2,'apps',cache()),file('mesa_shader_cache',.4,'apps',cache()),file('thumbnails',.2,'apps',cache())]),
+    dir('.cargo',[file('registry',2.6,'code',cache('Downloaded again on the next build')),file('bin',.2,'code')]),
+    dir('Downloads',[file('nixos-27.05.iso',2.9,'media',{d:2.9}),file('38 smaller files',.7,'media')]),
+    file('.config',.6,'apps',{p:'Holds your settings'})
+  ],{p:'Your home folder'})],{p:'System folder'}),
+  dir('nix',[dir('store',[
+    dir('Current system',[file('chromium',.8,'nix'),file('linux-firmware',1.1,'nix'),file('llvm',1.4,'nix'),file('webkitgtk',.9,'nix'),file('mesa',.7,'nix'),file('hyprland & shell',1.2,'nix'),file('fonts',1.6,'nix'),file('412 smaller packages',7.9,'nix')]),
+    file('Only in old generations',9.4,'nix',{r:'nix',note:'You can no longer roll back to them',d:1.8}),
+    dir('Dev shells',[file('tern shell',2.3,'nix'),file('orbit-sim shell',1.9,'nix')]),
+    file('Not used by anything',3.1,'nix',{r:'nix',note:'Downloaded again if needed',d:-2.2})])],{p:'Managed by Nix'}),
+  dir('var',[dir('lib',[file('docker',6.3,'system',{r:'docker',note:'Shown only. Use docker image prune'}),file('41 smaller folders',.9,'system')]),dir('log',[file('journal',1.4,'system',{d:.3})]),file('cache',.3,'system')],{p:'System folder'}),
+  file('boot',.12,'system',{p:'System folder'}),file('root',.2,'system',{p:'System folder'}),file('etc',.02,'system',{p:'System folder'})
+],{p:'The whole disk'})
+const GENERATIONS=[1.3,.4,.9,.2,1.1,.6,.3,1.4,.5,.8,.7,.3,.9,.5,0].map((size,i)=>({number:198+i,size,date:['14 Oct','17 Oct','22 Oct','25 Oct','31 Oct','4 Nov','9 Nov','15 Nov','20 Nov','26 Nov','1 Dec','6 Dec','12 Dec','19 Dec','26 Dec'][i]}))
+const GROUPS={build:['Build folders','Compilers recreate these'],cache:['Caches','Apps recreate these'],nix:['Old Nix packages','Removed through Nix, cannot be undone'],docker:['Docker images','Shown only. Clean up with Docker itself'],trash:['Trash','Files you already deleted']}
+
+const state={tab:'largest',focus:'/home/phagmaier',selected:null,hover:null,marked:new Set(),nixKeep:null,keepDraft:5,view:'map',raw:structuredClone(SAMPLE),undo:null,message:null,progress:8,generations:GENERATIONS.slice()}
+let nodes=new Map()
+const app=document.getElementById('app')
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))
+const size=g=>g>=100?`${Math.round(g)} GB`:g>=1?`${g.toFixed(1)} GB`:`${Math.round(g*1000)} MB`
+const signed=g=>`${g>0?'+':'−'}${size(Math.abs(g))}`
+
+function indexTree(raw){
+  nodes=new Map()
+  const visit=(outer,parent)=>{
+    let item=outer,name=outer.n,guard=outer.p
+    while(parent&&item.c?.length===1&&item.c[0].c){item=item.c[0];name+=`/${item.n}`;guard=item.p??guard}
+    const id=!parent?'/':parent.id==='/'?`/${name}`:`${parent.id}/${name}`
+    const node={id,name,parent,outer,raw:item,children:[],reclaim:item.r,note:item.note,guard}
+    nodes.set(id,node)
+    if(item.c){
+      node.children=item.c.map(child=>visit(child,node)).filter(child=>child.size>0).sort((a,b)=>b.size-a.size)
+      node.size=node.children.reduce((s,c)=>s+c.size,0)
+      node.listed=node.children.reduce((s,c)=>s+c.listed,0)
+      node.delta=node.children.reduce((s,c)=>s+c.delta,0)
+      const kinds=new Set(node.children.map(c=>c.kind))
+      node.kind=kinds.size===1?[...kinds][0]:'mixed'
+    }else Object.assign(node,{size:item.s,listed:item.l??item.s,delta:item.d??0,kind:item.k})
+    return node
+  }
+  return visit(raw,null)
+}
+let root=indexTree(state.raw)
+const get=id=>nodes.get(id)
+const leaves=node=>node.children.length?node.children.flatMap(leaves):[node]
+const within=(node,ancestor)=>{for(let n=node;n;n=n.parent)if(n===ancestor)return true;return false}
+const isMarked=node=>{for(let n=node;n;n=n.parent)if(state.marked.has(n.id))return true;return false}
+function blockReason(node){
+  if(node.id.startsWith('/nix'))return'Managed by Nix. Use the Nix tab to free this space.'
+  if(node.reclaim==='trash')return'Empty the trash from the cleanup screen.'
+  if(node.reclaim==='docker')return'Shown only. Clean up with docker image prune.'
+  if(node.id.startsWith('/var'))return'System folder. This app never deletes it.'
+  if(node.guard)return`${node.guard}. This app never deletes it.`
+  return null
+}
+
+function squarify(items,x,y,w,h){
+  const total=items.reduce((s,i)=>s+i.size,0),out=[]
+  if(!total||w<=0||h<=0)return out
+  const scale=w*h/total
+  let rest=items.slice()
+  const worst=(row,side)=>{const sum=row.reduce((s,i)=>s+i.size*scale,0),max=row[0].size*scale,min=row.at(-1).size*scale;return Math.max(side*side*max/(sum*sum),sum*sum/(side*side*min))}
+  while(rest.length){
+    const side=Math.min(w,h),row=[rest.shift()]
+    while(rest.length&&worst([...row,rest[0]],side)<=worst(row,side))row.push(rest.shift())
+    const thick=row.reduce((s,i)=>s+i.size*scale,0)/side
+    let offset=0
+    for(const item of row){
+      const length=item.size*scale/thick
+      out.push(w>=h?[item,x,y+offset,thick,length]:[item,x+offset,y,length,thick])
+      offset+=length
+    }
+    if(w>=h){x+=thick;w-=thick}else{y+=thick;h-=thick}
+  }
+  return out
+}
+const layouts={
+  blocks(focus,W,H){
+    const out=new Map()
+    const place=(node,x,y,w,h,depth)=>{
+      const open=node.children.length&&depth<4&&(depth===0||(w>52&&h>46))
+      out.set(node.id,{node,depth,open,g:[x,x+w,y,y+h]})
+      if(!open)return
+      const head=depth===0?0:24,pad=depth===0?0:4
+      for(const [child,cx,cy,cw,ch] of squarify(node.children,x+pad,y+head,w-pad*2,h-head-pad))if(cw>2&&ch>2)place(child,cx+1,cy+1,cw-2,ch-2,depth+1)
+    }
+    place(focus,0,0,W,H,0)
+    return out
+  },
+}
+
+let canvas,ctx,width=0,height=0,current=new Map(),laidOut=false,currentFocus=null,animation=null,frame=0
+const reduced=matchMedia('(prefers-reduced-motion: reduce)')
+const affine=(from,to)=>g=>[0,2].flatMap(i=>{const k=(to[i+1]-to[i])/((from[i+1]-from[i])||1);return[to[i]+(g[i]-from[i])*k,to[i]+(g[i+1]-from[i])*k]})
+const invertedPair=(from,to)=>affine(to,from)
+function relayout(animate=true){
+  if(!canvas)return
+  const focus=get(state.focus),next=layouts.blocks(focus,width,height),old=current
+  const same=laidOut&&old.size&&animate&&!reduced.matches
+  const items=[]
+  if(same){
+    const anchor=next.has(currentFocus)&&old.has(currentFocus)&&currentFocus!==state.focus?currentFocus:old.has(state.focus)?state.focus:null
+    const forward=anchor?affine(old.get(anchor).g,next.get(anchor).g):g=>g
+    const back=anchor?invertedPair(old.get(anchor).g,next.get(anchor).g):g=>g
+    for(const [id,cell] of next)items.push({cell,from:old.has(id)?old.get(id).g:back(cell.g),to:cell.g,a0:old.has(id)?1:0,a1:1})
+    for(const [id,cell] of old)if(!next.has(id))items.push({cell,from:cell.g,to:forward(cell.g),a0:1,a1:0})
+  }else for(const cell of next.values())items.push({cell,from:cell.g,to:cell.g,a0:animate&&!reduced.matches?0:1,a1:1})
+  items.sort((a,b)=>a.cell.depth-b.cell.depth)
+  animation={items,start:performance.now(),duration:animate&&!reduced.matches?420:0}
+  current=next;laidOut=true;currentFocus=state.focus
+  requestDraw()
+}
+const requestDraw=()=>{if(!frame)frame=requestAnimationFrame(draw)}
+function draw(now){
+  frame=0
+  if(!canvas||!animation||width<40||height<40)return
+  const linear=animation.duration?Math.min(1,Math.max(0,(now-animation.start)/animation.duration)):1,t=1-(1-linear)**4
+  const dpr=devicePixelRatio||1
+  ctx.setTransform(dpr,0,0,dpr,0,0)
+  ctx.fillStyle=BG;ctx.fillRect(0,0,width,height)
+  for(const {cell,from,to,a0,a1} of animation.items){
+    const alpha=a0+(a1-a0)*Math.min(1,t*1.15)
+    if(alpha<.01)continue
+    ctx.globalAlpha=alpha
+    paint(cell,from.map((v,i)=>v+(to[i]-v)*t),linear===1)
+  }
+  ctx.globalAlpha=1
+  for(const [id,color,line] of [[state.hover,INK,2],[state.selected,RED,3]]){
+    if(!id||linear<1||!current.has(id)||id===state.focus)continue
+    tracePath(current.get(id).g,line/2);ctx.strokeStyle=color;ctx.lineWidth=line;ctx.stroke()
+  }
+  if(linear<1)requestDraw()
+}
+function tracePath(g,inset=0){
+  ctx.beginPath()
+  ctx.rect(g[0]+inset,g[2]+inset,Math.max(0,g[1]-g[0]-inset*2),Math.max(0,g[3]-g[2]-inset*2))
+}
+function lensAllows(node){
+  if(state.tab==='changed')return leaves(node).some(l=>Math.abs(l.delta)>.05)
+  if(state.tab==='reclaim')return leaves(node).some(l=>l.reclaim)
+  return true
+}
+let hatchPattern
+function hatch(){
+  if(hatchPattern)return hatchPattern
+  const tile=document.createElement('canvas');tile.width=tile.height=9
+  const c=tile.getContext('2d');c.strokeStyle='rgba(18,18,20,.26)';c.lineWidth=1.6
+  for(const o of [-9,0,9]){c.beginPath();c.moveTo(o,9);c.lineTo(o+9,0);c.stroke()}
+  return hatchPattern=ctx.createPattern(tile,'repeat')
+}
+const font=(px,weight)=>`${weight} ${px}px Archivo, "Adwaita Sans", sans-serif`
+function fit(text,max){
+  if(ctx.measureText(text).width<=max)return text
+  let lo=0,hi=text.length
+  while(lo<hi){const m=(lo+hi+1)>>1;ctx.measureText(text.slice(0,m)+'…').width<=max?lo=m:hi=m-1}
+  return lo>1?text.slice(0,lo)+'…':''
+}
+function paint(cell,g){
+  const {node,open,depth}=cell,marked=isMarked(node),allowed=lensAllows(node)
+  const base=node.kind==='mixed'?COLORS.mixed:COLORS[node.kind]
+  const hollow=marked&&!open,fill=open?SURFACE:hollow?SURFACE:allowed?base:DIM
+  const light=open||hollow||!allowed||node.kind==='mixed'
+  const color=light?(allowed||hollow?INK:MID):TILE_INK
+  if(depth===0)return
+  tracePath(g);ctx.fillStyle=fill;ctx.fill()
+  if(open||hollow){tracePath(g,.5);ctx.strokeStyle=hollow?base:LINE;ctx.lineWidth=1;ctx.stroke()}
+  if(node.reclaim&&allowed&&!hollow){tracePath(g);ctx.fillStyle=hatch();ctx.fill()}
+  ctx.textBaseline='alphabetic';ctx.textAlign='left'
+  const x=g[0],y=g[2],w=g[1]-g[0],h=g[3]-g[2]
+  if(open)return labelHeader(node,x,y,w)
+  labelTile(node,x,y,w,h,color,hollow,node.reclaim&&allowed&&!hollow?base:null)
+}
+function labelHeader(node,x,y,w){
+  let left=x+9
+  if(node.kind!=='mixed'){ctx.fillStyle=lensAllows(node)?COLORS[node.kind]:LINE;ctx.fillRect(left,y+8,9,9);left+=15}
+  ctx.font=font(13,500);const amount=size(node.size),aw=ctx.measureText(amount).width,showAmount=w>120
+  ctx.font=font(13,700);ctx.fillStyle=INK;ctx.fillText(fit(node.name,x+w-left-9-(showAmount?aw+10:0)),left,y+17)
+  if(showAmount){ctx.font=font(13,500);ctx.fillStyle=MID;ctx.fillText(amount,x+w-9-aw,y+17)}
+}
+function labelTile(node,x,y,w,h,color,hollow,backing){
+  const write=(text,tx,ty,px)=>{if(!text)return;if(backing){ctx.fillStyle=backing;ctx.fillRect(tx-4,ty-px,ctx.measureText(text).width+8,px*1.28)}ctx.fillStyle=color;ctx.fillText(text,tx,ty)}
+  if(w<34||h<15)return
+  ctx.save();ctx.beginPath();ctx.rect(x,y,w,h);ctx.clip();ctx.fillStyle=color
+  const amount=size(node.size),pad=w>70&&h>44?10:6
+  if(h<54){
+    ctx.font=font(12.5,600);const name=fit(node.name,w-pad*2),nw=ctx.measureText(name).width;write(name,x+pad,y+h/2+4.5,12.5)
+    ctx.font=font(12.5,500);const aw=ctx.measureText(amount).width;if(name&&nw+aw+pad*2+10<w)write(amount,x+w-pad-aw,y+h/2+4.5,12.5)
+  }else{
+    let big=Math.max(14,Math.min(38,Math.sqrt(w*h)/6.5))
+    ctx.font=font(big,800);const aw=ctx.measureText(amount).width;if(aw>w-pad*2)big=Math.max(12,big*(w-pad*2)/aw)
+    ctx.font=font(13.5,600);write(fit(node.name,w-pad*2),x+pad,y+pad+11,13.5)
+    ctx.font=font(big,800)
+    if(ctx.measureText(amount).width<=w-pad*2&&h>pad*2+16+big*.8)write(amount,x+pad,y+pad+17+big*.86,big*.9)
+    if(hollow&&h>pad*2+48+big){ctx.font=font(12.5,500);ctx.fillText(fit('In cleanup list',w-pad*2),x+pad,y+h-pad-2)}
+  }
+  ctx.restore()
+}
+function hit(x,y){
+  let best=null
+  for(const cell of current.values())if(x>=cell.g[0]&&x<=cell.g[1]&&y>=cell.g[2]&&y<=cell.g[3]&&(!best||cell.depth>best.depth))best=cell
+  return best?.node??null
+}
+
+function zoom(id,select=null){state.focus=id;state.selected=select;state.hover=null;hideTip();relayout();renderCrumbs();renderPanel();renderDetail()}
+function activate(node){
+  if(!node)return
+  if(node.id===state.focus)return
+  if(node.children.length)return zoom(node.id)
+  select(node.id)
+}
+function select(id){state.selected=id;requestDraw();renderPanel();renderDetail()}
+function reveal(id){
+  const node=get(id)
+  if(!within(node,get(state.focus))||!current.has(id)){state.focus=(node.parent??node).id;relayout();renderCrumbs()}
+  select(id)
+}
+function toggleMark(id){
+  const node=get(id)
+  if(state.marked.has(id))state.marked.delete(id)
+  else if(!blockReason(node)){for(const other of [...state.marked])if(within(get(other),node))state.marked.delete(other);if(!isMarked(node))state.marked.add(id)}
+  requestDraw();renderHeader();renderPanel();renderDetail()
+}
+const markedNodes=()=>[...state.marked].map(get).filter(Boolean).sort((a,b)=>b.size-a.size)
+const trashTotal=()=>markedNodes().reduce((s,n)=>s+n.size,0)
+const removable=keep=>state.generations.slice(0,Math.max(0,state.generations.length-keep))
+const freedBy=keep=>removable(keep).reduce((s,g)=>s+g.size,0)
+const nixTotal=()=>state.nixKeep===null?0:freedBy(state.nixKeep)
+const listCount=()=>state.marked.size+(state.nixKeep===null?0:1)
+
+function shell(){
+  if(state.view==='review')return renderReview()
+  app.innerHTML=`<header id="head"></header><main><div class="map"><nav class="crumbs" id="crumbs" aria-label="Folder path"></nav><div class="stage" id="stage"><canvas id="canvas" tabindex="0" role="application" aria-label="Disk map. Arrow keys move, Enter opens, Backspace goes up, Space adds to the cleanup list."></canvas><div class="tip" id="tip"></div></div></div><aside><div class="tabs" role="tablist" id="tabs"></div><div class="panel" id="panel" role="tabpanel"></div><div class="detail" id="detail" aria-live="polite"></div></aside></main>`
+  canvas=document.getElementById('canvas');ctx=canvas.getContext('2d');hatchPattern=null;laidOut=false
+  bindCanvas()
+  observer.disconnect();observer.observe(document.getElementById('stage'))
+  renderHeader();renderCrumbs();renderPanel();renderDetail()
+}
+const observer=new ResizeObserver(([entry])=>{
+  width=entry.contentRect.width;height=entry.contentRect.height
+  const dpr=devicePixelRatio||1;canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr)
+  hatchPattern=null;relayout(false)
+})
+function renderHeader(){
+  const head=document.getElementById('head');if(!head)return
+  const totals={};for(const leaf of leaves(root))totals[leaf.kind]=(totals[leaf.kind]??0)+leaf.size
+  const kinds=Object.keys(KIND_NAMES),count=listCount()
+  head.innerHTML=`<div class="top"><div class="free">${Math.round(DISK_TOTAL-root.size)} GB<small>free</small></div><div class="used"><b>${size(root.size)} used</b><br>of ${DISK_TOTAL} GB</div><div class="spacer"></div><div class="scan" id="scan"></div><button class="primary" id="open-review" ${count?'':'disabled'}>${count?`Review cleanup, ${size(trashTotal()+nixTotal())}`:'Cleanup list is empty'}</button></div>
+  <div class="capacity" role="img" aria-label="${size(root.size)} used of ${DISK_TOTAL} GB">${kinds.map(k=>`<span style="width:${totals[k]/DISK_TOTAL*100}%;background:${COLORS[k]}"></span>`).join('')}<span class="rest"></span></div>
+  <div class="legend">${kinds.map(k=>`<span><i style="background:${COLORS[k]}"></i>${KIND_NAMES[k]}<b>${size(totals[k])}</b></span>`).join('')}<span><i class="hatch"></i>Safe to reclaim<b>${size(leaves(root).filter(l=>l.reclaim).reduce((s,l)=>s+l.size,0))}</b></span></div>`
+  document.getElementById('open-review').onclick=()=>{state.view='review';shell()}
+  renderScan()
+}
+function renderScan(){
+  const scan=document.getElementById('scan');if(!scan)return
+  scan.classList.toggle('done',state.progress>=100);scan.style.setProperty('--p',`${state.progress}%`)
+  scan.innerHTML=`${state.progress>=100?'Up to date':`From 19 Dec, refreshing ${Math.round(state.progress)}%`}<i></i>`
+}
+function renderCrumbs(){
+  const chain=[];for(let n=get(state.focus);n;n=n.parent)chain.unshift(n)
+  const box=document.getElementById('crumbs')
+  box.innerHTML=chain.map((n,i)=>`${i?'<span>/</span>':''}<button data-id="${esc(n.id)}" ${i===chain.length-1?'aria-current="page"':''}>${n.id==='/'?'Whole disk':esc(n.name)}</button>`).join('')
+  box.querySelectorAll('button').forEach(b=>b.onclick=()=>zoom(b.dataset.id))
+}
+const TABS={largest:'Largest',changed:'Changed',reclaim:'Reclaim',nix:'Nix'}
+const row=(node,amount,share,sub=node.parent?.id??'')=>`<button class="row ${state.selected===node.id?'on':''}" data-id="${esc(node.id)}"><strong>${esc(node.name)}</strong><em>${amount}</em><small>${esc(sub)}</small><u style="--w:${Math.max(1,share*100)}%;--c:${COLORS[node.kind]}"></u></button>`
+const panels={
+  largest(){
+    const focus=get(state.focus),items=leaves(focus).sort((a,b)=>b.size-a.size).slice(0,14)
+    return`<h2>Biggest items</h2><p>In ${focus.id==='/'?'the whole disk':esc(focus.name)}, ${size(focus.size)}</p>${items.map(n=>row(n,size(n.size),n.size/items[0].size)).join('')}`
+  },
+  changed(){
+    const items=leaves(root).filter(n=>Math.abs(n.delta)>.05).sort((a,b)=>Math.abs(b.delta)-Math.abs(a.delta)),max=Math.max(...items.map(n=>Math.abs(n.delta)))
+    return`<h2>${signed(root.delta)}</h2><p>Since you last opened this on 19 Dec</p>${items.map(n=>row(n,signed(n.delta),Math.abs(n.delta)/max,`${n.delta===n.size?'New':n.delta>0?'Grew':'Shrank'} in ${n.parent.id}`)).join('')}`
+  },
+  reclaim(){
+    const all=leaves(root).filter(n=>n.reclaim),total=all.reduce((s,n)=>s+n.size,0)
+    return`<h2>${size(total)}</h2><p>Can go without losing your own files</p>${Object.entries(GROUPS).map(([key,[title,sub]])=>{
+      const items=all.filter(n=>n.reclaim===key).sort((a,b)=>b.size-a.size);if(!items.length)return''
+      const eligible=items.filter(n=>!blockReason(n)),added=eligible.length&&eligible.every(isMarked)
+      const action=key==='nix'?`<button class="plain" data-go="nix">Choose generations</button>`:eligible.length?`<button class="plain" data-group="${key}">${added?'Remove from list':`Add all ${eligible.length} to cleanup list`}</button>`:''
+      return`<h3>${title}, ${size(items.reduce((s,n)=>s+n.size,0))}</h3><p style="margin:0 0 4px">${sub}</p>${items.map(n=>row(n,size(n.size),n.size/all.reduce((m,i)=>Math.max(m,i.size),0),n.note)).join('')}${action?`<div style="padding-top:10px">${action}</div>`:''}`}).join('')}`
+  },
+  nix(){
+    const count=state.generations.length,keep=Math.min(state.keepDraft,count),freed=freedBy(keep),max=Math.max(...state.generations.map(g=>g.size))
+    return`<h2>${size(get('/nix/store').size)}</h2><p>${count} system generations</p><div class="keep"><label for="keep">Keep the newest <b>${keep}</b>, free <b>${size(freed)}</b></label><input id="keep" type="range" min="2" max="${count}" value="${keep}" ${count<=2?'disabled':''}><button class="plain" id="add-nix" style="justify-self:start" ${freed||state.nixKeep!==null?'':'disabled'}>${state.nixKeep===keep?'Remove from list':'Add to cleanup list'}</button></div>
+    ${state.generations.slice().reverse().map((g,i)=>`<div class="row" style="${i<keep?'':'opacity:.62'}"><strong style="${i<keep?'':'text-decoration:line-through'}">Generation ${g.number}</strong><em>${i===0?'Running':size(g.size)}</em><small>${g.date}${i<2?', always kept':''}</small><u style="--w:${g.size/max*100}%;--c:${COLORS.nix}"></u></div>`).join('')}<p style="margin-top:12px">Sizes are what each generation holds alone. Shared packages stay.</p>`
+  }
+}
+function renderPanel(){
+  const tabs=document.getElementById('tabs'),panel=document.getElementById('panel');if(!panel)return
+  const top=panel.dataset.tab===state.tab?panel.scrollTop:0
+  tabs.innerHTML=Object.entries(TABS).map(([k,v])=>`<button role="tab" data-tab="${k}" aria-selected="${k===state.tab}">${v}</button>`).join('')
+  tabs.querySelectorAll('button').forEach(b=>b.onclick=()=>openTab(b.dataset.tab))
+  panel.innerHTML=panels[state.tab]();panel.dataset.tab=state.tab;panel.scrollTop=top
+  panel.querySelectorAll('[data-id]').forEach(b=>{b.onclick=()=>reveal(b.dataset.id);b.onmouseenter=()=>{state.hover=b.dataset.id;requestDraw()};b.onmouseleave=()=>{state.hover=null;requestDraw()}})
+  panel.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>openTab(b.dataset.go))
+  panel.querySelectorAll('[data-group]').forEach(b=>b.onclick=()=>{
+    const items=leaves(root).filter(n=>n.reclaim===b.dataset.group&&!blockReason(n)),added=items.every(isMarked)
+    items.forEach(n=>added?state.marked.delete(n.id):isMarked(n)||state.marked.add(n.id));requestDraw();renderHeader();renderPanel();renderDetail()
+  })
+  const keep=document.getElementById('keep')
+  if(keep){
+    keep.oninput=()=>{state.keepDraft=+keep.value;renderPanel();document.getElementById('keep').focus()}
+    document.getElementById('add-nix').onclick=()=>{const value=+keep.value;state.nixKeep=state.nixKeep===value||!freedBy(value)?null:value;renderHeader();renderPanel()}
+  }
+}
+function openTab(tab){
+  state.tab=tab
+  if(tab==='nix'){if(!state.focus.startsWith('/nix'))zoom('/nix/store')}
+  else if((tab==='changed'||tab==='reclaim')&&state.focus!=='/')zoom('/')
+  requestDraw();renderPanel();document.querySelector(`[data-tab="${tab}"]`).focus()
+}
+function renderDetail(){
+  const box=document.getElementById('detail');if(!box)return
+  const node=get(state.selected??state.focus)
+  const reason=blockReason(node),own=state.marked.has(node.id),inherited=!own&&isMarked(node)
+  const packed=node.listed-node.size>.05?`, listed as <b>${size(node.listed)}</b> before compression`:''
+  const action=reason?`<span>${reason}</span>`:inherited?'<span>Its folder is already in the cleanup list.</span>':`<button class="plain" id="mark">${own?'Remove from cleanup list':'Add to cleanup list'}</button>`
+  box.innerHTML=`<strong>${node.id==='/'?'Whole disk':esc(node.name)}</strong><span>${esc(node.id)}</span><span><b>${size(node.size)}</b> on disk${packed}</span>${node.note?`<span>${esc(node.note)}</span>`:''}${action}`
+  const mark=document.getElementById('mark');if(mark)mark.onclick=()=>{toggleMark(node.id);document.getElementById('mark')?.focus()}
+}
+function hideTip(){const tip=document.getElementById('tip');if(tip)tip.style.display='none'}
+function showTip(node,x,y){
+  const tip=document.getElementById('tip')
+  tip.innerHTML=`<b>${esc(node.name)}</b><span>${size(node.size)}, ${(node.size/get(state.focus).size*100).toFixed(node.size/get(state.focus).size<.1?1:0)}% of this view</span>${Math.abs(node.delta)>.05?`<span>${signed(node.delta)} since 19 Dec</span>`:''}${node.note?`<span>${esc(node.note)}</span>`:''}`
+  tip.style.display='block'
+  tip.style.left=`${Math.max(0,Math.min(x+16,width-tip.offsetWidth-4))}px`
+  tip.style.top=`${y+18+tip.offsetHeight>height?Math.max(0,y-tip.offsetHeight-10):y+18}px`
+}
+function bindCanvas(){
+  canvas.onmousemove=e=>{const node=hit(e.offsetX,e.offsetY),id=node?.id??null;if(id!==state.hover){state.hover=id;requestDraw()}canvas.style.cursor=node?'pointer':'default';node&&node.id!==state.focus?showTip(node,e.offsetX,e.offsetY):hideTip()}
+  canvas.onmouseleave=()=>{state.hover=null;hideTip();requestDraw()}
+  canvas.onclick=e=>activate(hit(e.offsetX,e.offsetY))
+  canvas.onkeydown=e=>{
+    const focus=get(state.focus),chosen=get(state.selected)
+    if(['ArrowRight','ArrowDown','ArrowLeft','ArrowUp'].includes(e.key)){
+      const siblings=(chosen?chosen.parent:focus).children,step=e.key==='ArrowRight'||e.key==='ArrowDown'?1:-1
+      if(siblings.length)select(siblings[chosen?(siblings.indexOf(chosen)+step+siblings.length)%siblings.length:0].id)
+    }else if(e.key==='Enter'&&chosen)activate(chosen)
+    else if(e.key==='Backspace'||e.key==='Escape'){if(focus.parent)zoom(focus.parent.id,focus.id)}
+    else if(e.key===' '&&chosen)toggleMark(chosen.id)
+    else return
+    e.preventDefault()
+  }
+}
+
+function renderReview(){
+  canvas=null;observer.disconnect()
+  const items=markedNodes(),generations=state.nixKeep===null?[]:removable(state.nixKeep),trash=get('/home/phagmaier/.local/share/Trash')
+  app.innerHTML=`<header id="head"></header><div class="review"><div><button class="plain" id="back">Back to map</button><h1>Review cleanup</h1><p>Nothing is deleted until you hold a button on this page. Pressing Enter does nothing.</p>
+  ${state.message?`<div class="notice" role="status"><div>${state.message}</div>${state.undo?'<button class="plain" id="undo">Undo</button>':''}</div>`:''}
+  ${items.length?`<section><h2><span>Move to trash</span><span>${size(trashTotal())}</span></h2><p>You can undo this. The space is freed when you empty the trash.</p>${items.map(n=>`<div class="item"><b>${esc(n.id)}</b><em>${size(n.size)}</em><button class="plain" data-drop="${esc(n.id)}" aria-label="Keep ${esc(n.name)}">Keep</button><small>${esc(n.note??'Your own files. Not recreated automatically.')}</small></div>`).join('')}<button class="hold" data-hold="trash"><span>Hold to move ${items.length} item${items.length>1?'s':''} to trash</span></button></section>`:''}
+  ${generations.length?`<section><h2><span>Remove old Nix generations</span><span>${size(nixTotal())}</span></h2><p>This can't be undone, and asks for your password. The running generation and the one before it always stay.</p><div class="item"><b>Generations ${generations[0].number} to ${generations.at(-1).number}</b><em>${size(nixTotal())}</em><button class="plain" id="drop-nix">Keep</button><small>You can no longer roll back to them.</small></div><button class="hold" data-hold="nix"><span>Hold to remove ${generations.length} generation${generations.length>1?'s':''}</span></button></section>`:''}
+  ${trash.size>.001?`<section><h2><span>Empty trash</span><span>${size(trash.size)}</span></h2><p>This frees the space for good and can't be undone.</p><button class="hold" data-hold="empty"><span>Hold to empty trash</span></button></section>`:''}
+  </div></div>`
+  renderHeader();document.getElementById('open-review').style.visibility='hidden'
+  document.getElementById('back').onclick=()=>{state.view='map';state.message=null;shell()}
+  document.querySelectorAll('[data-drop]').forEach(b=>b.onclick=()=>{state.marked.delete(b.dataset.drop);renderReview()})
+  const dropNix=document.getElementById('drop-nix');if(dropNix)dropNix.onclick=()=>{state.nixKeep=null;renderReview()}
+  const undo=document.getElementById('undo');if(undo)undo.onclick=()=>{state.raw=state.undo.raw;state.marked=state.undo.marked;state.undo=null;root=indexTree(state.raw);state.message='Everything is back where it was.';renderReview()}
+  document.querySelectorAll('.hold').forEach(bindHold)
+}
+function bindHold(button){
+  let started=0,raf=0
+  const cancel=()=>{started=0;cancelAnimationFrame(raf);button.style.setProperty('--h',0);button.classList.remove('late')}
+  const step=now=>{const p=Math.min(1,(now-started)/HOLD_MS);button.style.setProperty('--h',p);button.classList.toggle('late',p>.5);if(p<1)raf=requestAnimationFrame(step);else{cancel();perform(button.dataset.hold)}}
+  const begin=()=>{if(started)return;started=performance.now();raf=requestAnimationFrame(step)}
+  button.onpointerdown=e=>{if(e.button===0)begin()}
+  button.onpointerup=button.onpointerleave=button.onpointercancel=button.onblur=cancel
+  button.onkeydown=e=>{if(e.key==='Enter')e.preventDefault();if(e.key===' '){e.preventDefault();begin()}}
+  button.onkeyup=e=>{if(e.key===' '){e.preventDefault();cancel()}}
+}
+function perform(action){
+  const trash=get('/home/phagmaier/.local/share/Trash')
+  if(action==='trash'){
+    const items=markedNodes(),amount=trashTotal()
+    state.undo={raw:structuredClone(state.raw),marked:new Set(state.marked)}
+    for(const n of items)n.parent.raw.c=n.parent.raw.c.filter(c=>c!==n.outer)
+    trash.raw.s+=amount;trash.raw.l=trash.raw.s;state.marked.clear()
+    state.message=`Moved ${items.length} item${items.length>1?'s':''} to the trash. Empty it to free ${size(amount)}.`
+  }else if(action==='nix'){
+    const amount=nixTotal(),raw=get('/nix/store/Only in old generations').raw
+    raw.s=Math.max(.001,raw.s-amount);raw.l=raw.s;state.generations=state.generations.slice(-state.nixKeep);state.nixKeep=null;state.undo=null
+    state.message=`Removed old generations and freed ${size(amount)}.`
+  }else{const amount=trash.size;trash.raw.s=.0005;trash.raw.l=.0005;trash.raw.d=0;state.undo=null;state.message=`Emptied the trash and freed ${size(amount)}.`}
+  root=indexTree(state.raw)
+  if(!get(state.focus))state.focus='/home/phagmaier'
+  if(state.selected&&!get(state.selected))state.selected=null
+  renderReview();document.getElementById('back').focus()
+}
+
+const refresh=setInterval(()=>{state.progress=Math.min(100,state.progress+2.3);renderScan();if(state.progress>=100)clearInterval(refresh)},140)
+document.fonts.load('700 13px Archivo').finally(()=>{shell()})
+window.prototypeState={state,cells:()=>[...current.values()].map(c=>({id:c.node.id,depth:c.depth,open:c.open,g:c.g})),used:()=>root.size}
+</script>
+</body>
+</html>

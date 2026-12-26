@@ -1,0 +1,120 @@
+# disktree
+
+## Goal
+
+A personal replacement for the `disktree` 1.5.0 package on two NixOS machines. It answers three questions at a glance: how full is the disk, what is filling it, and what can go. It should open instantly, look native to the Hermes desktop, and understand Nix.
+
+The audience is one user on Hyprland. `nix-desktop` has a 1 TB spinning disk; `nix-laptop` has an NVMe SSD. Both use btrfs with `compress=zstd:1` and separate `/`, `/home` and `/nix` subvolumes.
+
+"Used" and "size" mean disk space, never RAM. Terms: [GLOSSARY.md](GLOSSARY.md).
+
+## Scope
+
+Required: Blocks map, disk totals, saved scans, the Largest, Changed, Reclaim and Nix tabs, true sizes, guarded cleanup, Graphite theme, a flake with a NixOS module, and replacing the package in Hermes.
+
+Excluded: background services or timers, SSH and remote scanning, network shares, deleting outside the home folder, pruning Docker, a light theme, and publishing to nixpkgs.
+
+## Behavior
+
+### Look and layout
+
+[prototypes/blocks.html](prototypes/blocks.html) is the accepted reference for layout, colours, type, density, motion and wording. The user chose it on 2026-12-26 over ring and column layouts. Its data is invented, and where it differs from this spec, the spec wins.
+
+- **Header:** free space as the largest text, used and total, a to-scale capacity bar split by kind, a legend with totals, scan status, and the cleanup button.
+- **Map:** nested rectangles, area proportional to size on disk, up to four levels deep. Clicking a folder zooms in (420 ms ease-out); Backspace, Escape or the path bar goes up. Reduced-motion settings remove the animation.
+- **Folder chains** with a single folder inside, such as `.local/share`, show as one block.
+- **Items too small to draw** still count toward their folder. Hovering or listing the folder reaches them.
+- **Colour means kind:** Nix `#5b8fe6`, apps and games `#d08a2a`, projects `#1f8f63`, media `#c45fa8`, system `#85838a`, mixed folders `#3a3a3f`. Diagonal stripes mean reclaimable. Red is only for the selection, the current tab and destructive or primary actions.
+- **Other tokens** (surfaces, text, Archivo, square corners, no shadows) follow the Hermes design spec, `~/Hermes/docs/SPEC.md`, Design tokens. Colours come from the published Hermes theme when it is present, with these values built in as the fallback.
+- **Tabs:** Changed and Reclaim move to the whole disk and grey out unrelated blocks. Nix opens the store.
+- **Narrow windows:** below 1000 px wide, the side panel moves under the map.
+- **Keyboard:** arrows move between siblings, Enter opens, Backspace goes up, Space adds or removes the selection from the cleanup list. Focus is always visible.
+
+### Scanning
+
+- Nothing runs unless the window is open. Closing it stops the scanner too.
+- On launch the last saved scan appears immediately, labelled with its date, while a refresh runs. New results replace it without moving the user's place or selection. If the open folder no longer exists, the view moves to its nearest surviving parent.
+- The first launch has no saved scan, so the map fills in as folders are measured.
+- A scan covers the root btrfs filesystem across its mounted subvolumes, plus `/boot`. Pseudo filesystems, network mounts and removable disks are skipped.
+- Each file's size is what it occupies on disk after compression. Hard links and shared extents count once. The detail panel also gives the listed size when it differs.
+- Space that btrfs reports as used but no file accounts for (metadata, deleted files still held open) shows as "Other" instead of being hidden.
+- Full access comes from a separate read-only scanner; see [ADR 0001](adr/0001-on-demand-scanner.md). If the scanner isn't installed or fails, the app scans what the user can read, says so, and shows an "Unreadable" amount. Compressed sizes are then unavailable, and the app says that too.
+- An interrupted scan never replaces the saved one.
+- Saved scans hold file names from the whole disk, so they are readable only by the user.
+
+### Changed
+
+- Compares the current scan with the last saved scan that is at least a day old, and names that date. Opening the app twice in a row therefore doesn't blank the tab.
+- Lists items that appeared, grew, shrank or were deleted, largest change first.
+- Changes between two openings are only visible as their total; there is no day-by-day history.
+
+### Reclaim
+
+Groups things that can go without losing the user's own work. Every entry says what removing it costs.
+
+- **Build folders:** recognised by their project marker, such as `target` beside `Cargo.toml` or `node_modules` beside `package.json`. The name alone is not enough.
+- **Caches:** a fixed list of known locations, such as `~/.cache/*`, the Cargo registry and Steam's shader cache.
+- **Old Nix packages:** links to the Nix tab.
+- **Trash:** its current size.
+- **Docker:** its folder size, shown for information. It isn't striped or counted in the reclaimable total, because the app can't tell which images are in use.
+
+### Nix
+
+- Splits the store into: used by the running system, held only by older system generations, held by other roots such as dev shells and user profiles, and not used by anything.
+- Lists system generations with date and the space each holds alone.
+- The "keep the newest N" slider shows the space freed by that exact choice. It must be computed for the whole set: two removed generations can share packages that neither holds alone, so adding up the rows understates it.
+- The running, booted and newest generations, and the one before the newest, can't be removed. N is never below 2.
+- Removing generations also collects everything the store no longer uses, so the review screen counts and names both.
+
+### Cleanup
+
+Accidental deletion should be close to impossible.
+
+1. The map and tabs only add to or remove from the cleanup list.
+2. Deletion happens only on the review screen, which lists full paths, sizes and consequences.
+3. Each action needs its button held for 1.5 seconds, by pointer or by Space. Enter does nothing. Releasing early, leaving the button or losing focus cancels.
+4. Files move to the freedesktop trash in the user's home, with Undo until the app closes or the trash is emptied. The screen says that space is freed only when the trash is emptied.
+5. Emptying the trash and removing generations are separate actions, each marked as permanent.
+
+Rules that apply whatever the interface does:
+
+- Only items inside the user's home on the home subvolume can be trashed. Home itself, `.config`, `.local`, `.local/share`, `.ssh`, `.gnupg` and the trash folder are refused, as is any folder containing a mount point or nested subvolume.
+- Symlinks are never followed. The link itself is the item.
+- Just before acting, each item is checked against what was reviewed (same file identity, type and modification time). Anything different is skipped and named; the rest continues.
+- A failed move leaves the original in place and names the reason. There is no fallback to permanent deletion.
+- While an action runs, every way of editing the list or starting another action is disabled.
+- Store paths are only ever removed by Nix's own commands.
+- Removing generations always asks for the password through polkit. It must not use `sudo`, which is passwordless on these machines and would skip the prompt.
+- Deletion never goes through the privileged scanner.
+
+### Packaging
+
+- A flake provides the package, a NixOS module (`programs.disktree.enable`) and a development shell. The module installs the app and grants the scanner its access.
+- The command and desktop entry stay `disktree`, so existing launchers keep working. The module and the nixpkgs package aren't installed together.
+- Hermes takes it as a flake input, like the user's other apps, and drops `disktree` from `home/phagmaier/apps.nix`.
+
+## Decisions
+
+Chosen by the user: Blocks, the five features, no background process, pre-approved scanner access, and the cleanup flow.
+
+Delegated to the agent:
+
+- Rust throughout, with egui for the interface: [ADR 0002](adr/0002-rust-and-egui.md).
+- Keep the name `disktree`. No code is taken from the existing project.
+- Keep a saved scan per day for 30 days, so Changed always has a comparison and storage stays bounded.
+
+## Acceptance
+
+- Launching with a saved scan shows the full map within one second on `nix-desktop` with a warm file cache.
+- A completed scan's total matches the used space btrfs reports to within 1%, counting "Other".
+- For a sample of compressed files and folders, sizes match `compsize`.
+- Zooming holds 60 frames per second at 1920×1080 on `nix-desktop` (Intel UHD 630).
+- A cold refresh on `nix-desktop` is faster than a cold scan by disktree 1.5.0. The target figure is set by DT-002.
+- After the window closes, no disktree process remains.
+- Clicking, pressing Enter or holding for under 1.5 seconds deletes nothing. Every refusal rule has a test that tries it.
+- The space freed by a generation cleanup matches the slider's figure to within 2%.
+- With the module removed, the app still runs with its limited scan and says what is missing.
+
+## Open questions
+
+- **How much faster is asking btrfs directly?** Blocks the scanner design, not the interface. DT-002 answers it. `btrfs subvolume find-new` doesn't report deletions, so a changes-only refresh needs another way to notice them, or the scanner reads all metadata every time.
