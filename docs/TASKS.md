@@ -4,18 +4,12 @@ Spec: [SPEC.md](SPEC.md)
 
 ## Status
 
-- Next: DT-001, waiting only for the user to judge its text and motion
-- Last done: none
+- Next: DT-002
+- Last done: DT-001
 
 ## M1 — Prove the look and the speed
 
-DT-001 and DT-002 don't depend on each other. Both can overturn a decision, so they come before everything else.
-
-- [ ] DT-001 — Draw the Blocks map from sample data in a real window
-  - Spec: Look and layout · ADR 0002
-  - Built and measured; figures are in ADR 0002. Run `nix run`, and compare with `docs/prototypes/blocks.html`.
-  - Remaining: the user agrees the text and motion look right.
-  - Done when: `nix run` opens a Wayland window whose block bounds and colours match the prototype at 1440×900, checked by measuring a capture; zooming in and out holds 60 fps at 1920×1080; and the user agrees the text and motion look right. Otherwise ADR 0002 is revised.
+DT-002 can overturn a decision, so it comes before everything else.
 
 - [ ] DT-002 — Measure the ways to scan on the real disk
   - Spec: Scanning, Open questions · ADR 0001
@@ -24,7 +18,7 @@ DT-001 and DT-002 don't depend on each other. Both can overturn a decision, so t
   - Done when: cold and warm times on `nix-desktop` are recorded in the spec with a target figure; totals are compared with btrfs's own; and the refresh method is chosen, including how deletions are noticed.
 
 - [ ] DT-003 — Scan the real disk and show it
-  - Spec: Scanning, Packaging · Depends on: DT-001, DT-002
+  - Spec: Scanning, Packaging · Depends on: DT-002
   - Includes the scanner, the NixOS module and the limited fallback.
   - Done when: the size and total acceptance checks pass on `nix-desktop`; links, shared extents, compressed files and unreadable folders have fixture tests; closing the window leaves no process; and without the module the app reports what it can't see.
 
