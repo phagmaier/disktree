@@ -1,8 +1,10 @@
 pub mod app;
 mod format;
+mod kinds;
 pub mod layout;
 mod map;
 pub mod sample;
+pub mod scan;
 mod stripes;
 mod text;
 mod theme;

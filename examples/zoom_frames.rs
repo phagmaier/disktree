@@ -1,6 +1,10 @@
-use std::time::{Duration, Instant};
+use std::{
+    env,
+    process::Command,
+    time::{Duration, Instant},
+};
 
-use disktree::{APP_ID, app::App, window_options};
+use disktree::{APP_ID, app::App, scan::Scan, window_options};
 use eframe::egui::{Ui, ViewportCommand};
 
 const STOPS: [&str; 8] = [
@@ -21,6 +25,7 @@ const LATE_FRAME: Duration = Duration::from_millis(20);
 
 struct Drive {
     app: App,
+    scanned: bool,
     opened: Instant,
     zooms: usize,
     reported: bool,
@@ -33,6 +38,9 @@ struct Drive {
 impl eframe::App for Drive {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let now = Instant::now();
+        if self.scanned && !self.app.is_scanned() {
+            self.opened = now;
+        }
         if self.zooms > 0 && now - self.zoomed < ZOOM {
             if let Some(previous) = self.previous {
                 self.intervals.push(now - previous);
@@ -100,8 +108,16 @@ fn main() -> eframe::Result {
         window_options(),
         Box::new(|creation| {
             let now = Instant::now();
+            let ctx = &creation.egui_ctx;
+            let scanner = env::args().nth(1);
             Ok(Box::new(Drive {
-                app: App::new(&creation.egui_ctx),
+                scanned: scanner.is_some(),
+                app: match scanner {
+                    Some(program) => {
+                        App::scanning(ctx, |notify| Scan::start(Command::new(program), notify))
+                    }
+                    None => App::sample(ctx),
+                },
                 opened: now,
                 zooms: 0,
                 reported: false,

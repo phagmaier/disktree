@@ -1,3 +1,6 @@
+[workspace]
+members = ["scanner"]
+
 [package]
 name = "disktree"
 version = "0.1.0"
@@ -5,7 +8,9 @@ edition = "2024"
 rust-version = "1.95"
 
 [dependencies]
+disktree-scanner = { version = "0.1.0", path = "scanner" }
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "glow", "system_fonts", "wayland"] }
+rustix = { version = "1.1.7", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -14,3 +19,16 @@ lto = "thin"
 
 [profile.dev]
 debug = "line-tables-only"
+
+[dev-dependencies]
+flate2 = "1.1.11"
+tempfile = "3.27.0"
+
+[profile.dev.package.crc32c]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.disktree-scanner]
+opt-level = 2

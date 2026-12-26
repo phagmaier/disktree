@@ -54,7 +54,7 @@ impl Layout {
         let node = tree.node(id);
         let is_focus = depth == 0;
         let has_room = area.width > MIN_OPEN_WIDTH && area.height > MIN_OPEN_HEIGHT;
-        let open = !node.children.is_empty() && depth < MAX_DEPTH && (is_focus || has_room);
+        let open = node.has_children() && depth < MAX_DEPTH && (is_focus || has_room);
         self.index.insert(id, self.cells.len());
         self.cells.push(Cell {
             node: id,
@@ -66,7 +66,7 @@ impl Layout {
             return;
         }
         let inner = if is_focus { area } else { area.below_header() };
-        for (child, child_area) in squarify(tree, &node.children, inner) {
+        for (child, child_area) in squarify(tree, id, inner) {
             if child_area.width > MIN_DRAWN_SIDE && child_area.height > MIN_DRAWN_SIDE {
                 self.place(tree, child, child_area.shrink(GAP), depth + 1);
             }
@@ -109,25 +109,29 @@ impl Area {
     }
 }
 
-fn squarify(tree: &Tree, children: &[NodeId], area: Area) -> Vec<(NodeId, Area)> {
-    let total: f64 = children.iter().map(|&id| tree.node(id).bytes as f64).sum();
+fn squarify(tree: &Tree, folder: NodeId, area: Area) -> Vec<(NodeId, Area)> {
+    let total = tree.node(folder).bytes as f64;
     if total <= 0.0 || area.width <= 0.0 || area.height <= 0.0 {
         return Vec::new();
     }
     let scale = area.width * area.height / total;
-    let mut waiting: Vec<_> = children
-        .iter()
-        .map(|&id| (id, tree.node(id).bytes as f64 * scale))
+    let drawable: Vec<_> = tree
+        .node(folder)
+        .children()
+        .map(|id| (id, tree.node(id).bytes as f64 * scale))
+        .take_while(|&(_, surface)| surface > MIN_DRAWN_SIDE * MIN_DRAWN_SIDE)
         .collect();
+    let mut waiting = drawable.as_slice();
     let mut free = area;
-    let mut placed = Vec::with_capacity(children.len());
+    let mut placed = Vec::with_capacity(drawable.len());
     while !waiting.is_empty() {
         let side = free.width.min(free.height);
-        let row: Vec<_> = waiting.drain(..best_row_length(&waiting, side)).collect();
+        let (row, rest) = waiting.split_at(best_row_length(waiting, side));
+        waiting = rest;
         let thickness = row.iter().map(|(_, surface)| surface).sum::<f64>() / side;
         let stacked = free.width >= free.height;
         let mut offset = 0.0;
-        for (id, surface) in row {
+        for &(id, surface) in row {
             let length = surface / thickness;
             let spot = if stacked {
                 Area {

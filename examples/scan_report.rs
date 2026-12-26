@@ -1,0 +1,78 @@
+use std::{env, fs, process::Command, time::Instant};
+
+use disktree::{
+    scan::{Progress, Scan, Update},
+    tree::Tree,
+};
+
+fn main() {
+    let mut arguments = env::args().skip(1);
+    let program = arguments
+        .next()
+        .expect("usage: scan_report SCANNER [ARGUMENT...] [-- PATH...]");
+    let mut command = Command::new(program);
+    command.args(arguments.by_ref().take_while(|argument| argument != "--"));
+    let paths: Vec<_> = arguments.collect();
+
+    let started = Instant::now();
+    let scan = Scan::start(command, || {});
+    let mut last = None;
+    while last
+        .as_ref()
+        .is_none_or(|update: &Update| update.progress != Progress::Finished)
+    {
+        let Some(update) = scan.wait() else { break };
+        let placed = update.tree.node(update.tree.root()).bytes;
+        println!(
+            "{:6.2} s  {:?}  {:.1}% of used space placed",
+            started.elapsed().as_secs_f32(),
+            update.progress,
+            placed as f64 / update.usage.used as f64 * 100.0
+        );
+        last = Some(update);
+    }
+    let Some(Update {
+        tree,
+        usage,
+        limits,
+        ..
+    }) = last
+    else {
+        return;
+    };
+    if let Some(limits) = limits {
+        println!("{limits:?}");
+    }
+    let total = tree.node(tree.root()).bytes;
+    println!("items {}", tree.items().count());
+    println!("{usage:?}");
+    println!(
+        "total {total}, {:+.3}% from used",
+        (total as f64 / usage.used as f64 - 1.0) * 100.0
+    );
+    println!("{}", data_check(&tree));
+    for id in tree.node(tree.root()).children().take(12) {
+        println!("{:>16}  {}", tree.node(id).bytes, tree.path(id));
+    }
+    for path in paths {
+        println!("{:>16}  {path}", size(&tree, &path));
+    }
+}
+
+fn size(tree: &Tree, path: &str) -> u64 {
+    tree.find(path).map_or(0, |id| tree.node(id).bytes)
+}
+
+fn data_check(tree: &Tree) -> String {
+    let files = tree.node(tree.root()).bytes - size(tree, "/Other") - size(tree, "/boot");
+    let data: u64 = fs::read_dir("/sys/fs/btrfs")
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| fs::read_to_string(entry.path().join("allocation/data/disk_used")).ok())
+        .map(|amount| amount.trim().parse::<u64>().unwrap())
+        .sum();
+    let difference = (files as f64 / data as f64 - 1.0) * 100.0;
+    format!(
+        "files {files}, {difference:+.3}% from the data btrfs reports, which leaves out inline files"
+    )
+}

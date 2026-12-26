@@ -27,8 +27,9 @@ Added up once per extent, sizes came to 117,241,876,480 bytes against 117,241,51
 
 - Reads use `O_DIRECT`, because the kernel's cached copy of the device can be out of date.
 - Blocks can be reused while the scan runs; one run in seven met one. Each block's checksum, address and generation must match its parent's record. On a mismatch, start again from the current superblock, keeping blocks already read whose address and generation still match.
+- Disk order leaves the first scan's map almost empty until the end, because everything under a folder waits for that folder's own block: 0.5% of used space had a place after 18 s. Reading up to 320 blocks of the topmost folders first fills it steadily (22% at 12 s, 58% at 20 s) without lengthening the scan.
 - The scan sees the last committed state, normally up to 30 seconds old.
-- Only one device with `single` or `DUP` metadata is supported. Anything else uses the limited scan and says so.
+- Only one device with `single` or `DUP` metadata is supported, with `/` mounted from the top of the file system. Both machines qualify. Anything else uses the limited scan and says so.
 - Small files stored inside metadata (634 MB here) are already part of btrfs's metadata figure, so "Other" must not count them twice.
 - The scanner parses raw blocks, so bounds are checked on every field, and damaged input gives an error rather than a crash.
 

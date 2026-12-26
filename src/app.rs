@@ -7,13 +7,14 @@ use crate::{
     format,
     map::Map,
     sample,
+    scan::{self, Limits, Progress, Scan, Update, Usage},
     stripes::Stripes,
     text::{self, TextStyle},
     theme::{BACKGROUND, INK, LEGEND, LINE, MID, SURFACE, kind_color},
-    tree::{Kind, NodeId, Tree},
+    tree::{Items, Kind, NodeId, Tree},
 };
 
-const START_FOLDER: &str = "/home/phagmaier";
+const SAMPLE_HOME: &str = "/home/phagmaier";
 const SIDE: f32 = 24.0;
 const LINE_HEIGHT: f32 = 19.6;
 const TOP_ROW: Rect = Rect::from_min_max(pos2(0.0, 18.0), pos2(0.0, 61.7));
@@ -22,6 +23,7 @@ const CAPACITY_HEIGHT: f32 = 12.0;
 const LEGEND_TOP: f32 = 97.7;
 const LEGEND_LINE: f32 = 18.2;
 const LEGEND_ROW_GAP: f32 = 6.0;
+const NOTICE_GAP: f32 = 10.0;
 const HEADER_BOTTOM_PADDING: f32 = 14.0;
 const PATH_BAR_HEIGHT: f32 = 44.0;
 const MAP_MARGIN: f32 = 12.0;
@@ -39,6 +41,14 @@ const LEGEND_AMOUNT: TextStyle = TextStyle::new(13.0, 600.0);
 const PATH_PARENT: TextStyle = TextStyle::new(14.0, 500.0);
 const PATH_CURRENT: TextStyle = TextStyle::new(14.0, 700.0);
 
+type Notify = Box<dyn Fn() + Send + Sync>;
+
+enum LegendMark {
+    Kind(Kind),
+    Stripes,
+    Unread,
+}
+
 struct KindTotal {
     kind: Kind,
     label: &'static str,
@@ -47,55 +57,136 @@ struct KindTotal {
 
 pub struct App {
     tree: Tree,
+    usage: Usage,
+    status: Status,
+    limits: Option<Limits>,
+    scan: Option<Scan>,
+    waiting: Option<Update>,
+    place: String,
     map: Map,
     stripes: Stripes,
     totals: Vec<KindTotal>,
     reclaimable: u64,
 }
 
+#[derive(PartialEq)]
+enum Status {
+    Sample,
+    Scan(Progress),
+}
+
 impl App {
-    pub fn new(ctx: &Context) -> Self {
+    pub fn sample(ctx: &Context) -> Self {
+        let tree = sample::tree();
+        let usage = sample::usage(&tree);
+        Self::new(ctx, tree, usage, Status::Sample, SAMPLE_HOME.into(), None)
+    }
+
+    pub fn scanning(ctx: &Context, start: impl FnOnce(Notify) -> Scan) -> Self {
+        let repaint = ctx.clone();
+        let scan = start(Box::new(move || repaint.request_repaint()));
+        let progress = Progress::Scanning { share: None };
+        Self::new(
+            ctx,
+            Tree::new(&Items::default(), &[]),
+            Usage::default(),
+            Status::Scan(progress),
+            scan::home().to_string_lossy().into_owned(),
+            Some(scan),
+        )
+    }
+
+    fn new(
+        ctx: &Context,
+        tree: Tree,
+        usage: Usage,
+        status: Status,
+        place: String,
+        scan: Option<Scan>,
+    ) -> Self {
         ctx.set_theme(egui::Theme::Dark);
         text::install_font(ctx);
-        let tree = sample::tree();
-        let focus = tree.find(START_FOLDER).unwrap_or(tree.root());
-        let totals = LEGEND
-            .into_iter()
-            .map(|(kind, label)| KindTotal {
-                kind,
-                label,
-                bytes: tree
-                    .items()
-                    .filter(|item| item.kind == kind)
-                    .map(|item| item.bytes)
-                    .sum(),
-            })
-            .collect();
-        let reclaimable = tree
-            .items()
-            .filter(|item| item.reclaimable)
-            .map(|item| item.bytes)
-            .sum();
-        Self {
-            map: Map::new(focus),
+        let mut app = Self {
+            map: Map::new(tree.nearest(&place)),
             stripes: Stripes::new(ctx),
             tree,
-            totals,
-            reclaimable,
+            usage,
+            status,
+            limits: None,
+            scan,
+            waiting: None,
+            place,
+            totals: Vec::new(),
+            reclaimable: 0,
+        };
+        app.count_kinds();
+        app
+    }
+
+    fn count_kinds(&mut self) {
+        let mut totals = LEGEND.map(|(kind, label)| KindTotal {
+            kind,
+            label,
+            bytes: 0,
+        });
+        self.reclaimable = 0;
+        for item in self.tree.items() {
+            if let Some(total) = totals.iter_mut().find(|total| total.kind == item.kind) {
+                total.bytes += item.bytes;
+            }
+            if item.reclaimable {
+                self.reclaimable += item.bytes;
+            }
         }
+        self.totals = totals.into();
+    }
+
+    fn take_updates(&mut self, now: f64) {
+        if let Some(update) = self.scan.as_ref().and_then(Scan::latest) {
+            self.waiting = Some(update);
+        }
+        if self.map.is_moving(now) {
+            return;
+        }
+        if let Some(update) = self.waiting.take() {
+            self.show_update(update);
+        }
+    }
+
+    pub fn show_update(&mut self, update: Update) {
+        self.tree = update.tree;
+        self.usage = update.usage;
+        self.limits = update.limits;
+        let focus = self.tree.nearest(&self.place);
+        if update.progress == Progress::Finished {
+            self.place = self.tree.path(focus);
+        }
+        self.status = Status::Scan(update.progress);
+        self.map.replace(&self.tree, focus);
+        self.count_kinds();
+    }
+
+    fn open(&mut self, node: NodeId, now: f64) {
+        self.place = self.tree.path(node);
+        self.map.zoom(&self.tree, node, now);
     }
 
     pub fn zoom_to(&mut self, path: &str, now: f64) {
         if let Some(node) = self.tree.find(path) {
-            self.map.zoom(&self.tree, node, now);
+            self.open(node, now);
         }
     }
 
-    pub fn open_folder(&self) -> &str {
-        &self.tree.node(self.map.focus()).path
+    pub fn open_folder(&self) -> String {
+        self.tree.path(self.map.focus())
+    }
+
+    pub fn is_scanned(&self) -> bool {
+        self.status == Status::Scan(Progress::Finished)
     }
 
     pub fn draw(&mut self, ui: &mut Ui) {
+        self.take_updates(ui.input(|input| input.time));
         let window = ui.max_rect();
         let header_bottom = self.header(ui, window);
         ui.painter().hline(
@@ -127,7 +218,7 @@ impl App {
             .or_else(|| self.parent_requested(ui));
         if let Some(node) = target {
             let now = ui.input(|input| input.time);
-            self.map.zoom(&self.tree, node, now);
+            self.open(node, now);
             ui.ctx().request_repaint();
         }
     }
@@ -142,8 +233,12 @@ impl App {
         let painter = ui.painter();
         let left = window.left() + SIDE;
         let right = window.right() - SIDE;
-        let used = self.tree.node(self.tree.root()).bytes;
-        let free = sample::DISK_BYTES.saturating_sub(used);
+        let Usage {
+            capacity,
+            used,
+            free,
+            ..
+        } = self.usage;
 
         let baseline = FREE.baseline_in_line(TOP_ROW.top(), TOP_ROW.height());
         let mut x = write(
@@ -160,7 +255,7 @@ impl App {
         let first = BODY_STRONG.baseline_in_line(second - line, line);
         let used_label = format!("{} used", format::size(used));
         write(painter, x, first, &used_label, BODY_STRONG, INK);
-        let total_label = format!("of {}", format::whole_gigabytes(sample::DISK_BYTES));
+        let total_label = format!("of {}", format::whole_gigabytes(capacity));
         let second = BODY.baseline_in_line(second, line);
         write(painter, x, second, &total_label, BODY, MID);
 
@@ -172,13 +267,31 @@ impl App {
         painter.rect_filled(button, 0.0, SURFACE);
         let button_baseline = BUTTON.baseline_in_line(button.top() + 10.0, LINE_HEIGHT);
         text::draw(painter, button.left() + 16.0, button_baseline, cleanup, MID);
-        let status = text::measure(painter, "Sample data", BODY);
+        let status = text::measure(painter, &self.status_text(), BODY);
         let status_left = button.left() - 28.0 - status.size().x;
         let status_baseline = BODY.baseline_in_line(TOP_ROW.bottom() - 27.6, LINE_HEIGHT);
         text::draw(painter, status_left, status_baseline, status, MID);
 
         self.capacity_bar(painter, left, right);
-        self.legend(painter, left, right) + HEADER_BOTTOM_PADDING
+        let mut bottom = self.legend(painter, left, right);
+        if let Some(limits) = &self.limits {
+            let galley = text::wrap(painter, &limits_text(limits), BODY, right - left);
+            let height = galley.size().y;
+            painter.galley(pos2(left, bottom + NOTICE_GAP), galley, INK);
+            bottom += NOTICE_GAP + height;
+        }
+        bottom + HEADER_BOTTOM_PADDING
+    }
+
+    fn status_text(&self) -> String {
+        match &self.status {
+            Status::Sample => "Sample data".to_owned(),
+            Status::Scan(Progress::Scanning { share: None }) => "Scanning".to_owned(),
+            Status::Scan(Progress::Scanning { share: Some(share) }) => {
+                format!("Scanning, {:.0}%", (share * 100.0).floor())
+            }
+            Status::Scan(Progress::Finished) => "Up to date".to_owned(),
+        }
     }
 
     fn capacity_bar(&self, painter: &Painter, left: f32, right: f32) {
@@ -188,12 +301,19 @@ impl App {
                 pos2(to, CAPACITY_TOP + CAPACITY_HEIGHT),
             )
         };
+        let shown = self.tree.node(self.tree.root()).bytes;
+        let fitted = (self.usage.used as f32 / shown.max(1) as f32).min(1.0);
+        let scale = (right - left) / self.usage.capacity.max(1) as f32;
         let mut x = left;
-        for total in &self.totals {
-            let share = total.bytes as f32 / sample::DISK_BYTES as f32;
-            let width = (share * (right - left)).max(3.0);
+        for total in self.totals.iter().filter(|total| total.bytes > 0) {
+            let width = (total.bytes as f32 * fitted * scale).max(3.0);
             painter.rect_filled(segment(x, x + width), 0.0, kind_color(total.kind));
             x += width + 2.0;
+        }
+        let used_right = left + self.usage.used as f32 * scale;
+        if used_right > x + 1.0 {
+            painter.rect_filled(segment(x, used_right), 0.0, LINE);
+            x = used_right + 2.0;
         }
         painter.rect(
             segment(x, right),
@@ -208,24 +328,42 @@ impl App {
         let entries = self
             .totals
             .iter()
-            .map(|total| (Some(total.kind), total.label, total.bytes))
-            .chain([(None, "Safe to reclaim", self.reclaimable)]);
+            .map(|total| {
+                (
+                    LegendMark::Kind(total.kind),
+                    total.label,
+                    format::size(total.bytes),
+                )
+            })
+            .chain((self.reclaimable > 0).then(|| {
+                let amount = format::size(self.reclaimable);
+                (LegendMark::Stripes, "Safe to reclaim", amount)
+            }))
+            .chain(
+                self.limits
+                    .as_ref()
+                    .and_then(unreadable_amount)
+                    .map(|amount| (LegendMark::Unread, "Unreadable", amount)),
+            );
         let mut x = left;
         let mut top = LEGEND_TOP;
-        for (kind, label, bytes) in entries {
+        for (mark, label, amount) in entries {
             let label = text::measure(painter, label, LEGEND_LABEL);
-            let amount = text::measure(painter, &format::size(bytes), LEGEND_AMOUNT);
+            let amount = text::measure(painter, &amount, LEGEND_AMOUNT);
             let width = 17.0 + label.size().x + 5.0 + amount.size().x;
             if x > left && x + width > right {
                 x = left;
                 top += LEGEND_LINE + LEGEND_ROW_GAP;
             }
             let swatch = Rect::from_min_size(pos2(x, top + 3.0), vec2(10.0, 10.0));
-            match kind {
-                Some(kind) => {
+            match mark {
+                LegendMark::Kind(kind) => {
                     painter.rect_filled(swatch, 0.0, kind_color(kind));
                 }
-                None => self.stripes.draw_swatch(painter, swatch.round()),
+                LegendMark::Stripes => self.stripes.draw_swatch(painter, swatch.round()),
+                LegendMark::Unread => {
+                    painter.rect_filled(swatch, 0.0, LINE);
+                }
             }
             let baseline = LEGEND_LABEL.baseline_in_line(top, LEGEND_LINE);
             let amount_left = x + 17.0 + label.size().x + 5.0;
@@ -252,7 +390,7 @@ impl App {
             let name = if node.parent.is_none() {
                 "Whole disk"
             } else {
-                &node.name
+                self.tree.name(id)
             };
             let style = if id == focus {
                 PATH_CURRENT
@@ -264,7 +402,11 @@ impl App {
                 pos2(x, top - 4.0),
                 pos2(x + label.size().x + 14.0, top + LINE_HEIGHT + 4.0),
             );
-            let response = ui.interact(button, Id::unique(("path", &node.path)), Sense::click());
+            let response = ui.interact(
+                button,
+                Id::unique(("path", self.tree.path(id))),
+                Sense::click(),
+            );
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
             let highlighted = id == focus || response.hovered();
             text::draw(
@@ -284,6 +426,27 @@ impl App {
         }
         target
     }
+}
+
+fn unreadable_amount(limits: &Limits) -> Option<String> {
+    match (limits.unreadable_bytes, limits.unreadable_folders) {
+        (Some(bytes), _) => Some(format!("at least {}", format::size(bytes))),
+        (None, 0) => None,
+        (None, 1) => Some("1 folder".to_owned()),
+        (None, count) => Some(format!("{count} folders")),
+    }
+}
+
+fn limits_text(limits: &Limits) -> String {
+    let unread = match limits.unreadable_folders {
+        0 => String::new(),
+        1 => " 1 folder couldn't be read.".to_owned(),
+        count => format!(" {count} folders couldn't be read."),
+    };
+    format!(
+        "Limited scan. {} Sizes are before compression.{unread}",
+        limits.reason
+    )
 }
 
 fn write(

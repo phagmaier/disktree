@@ -1,0 +1,324 @@
+mod assemble;
+mod latest;
+mod limited;
+mod usage;
+
+use std::{
+    collections::HashSet,
+    env,
+    io::{self, BufReader},
+    path::PathBuf,
+    process::{Child, ChildStdout, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use disktree_scanner::{
+    host::{self, Mount},
+    protocol::{Message, Subvolume},
+};
+
+pub use self::{
+    assemble::{Leaves, assemble},
+    usage::Usage,
+};
+use self::{
+    latest::{Reader, Writer, latest},
+    limited::{Listing, Walk},
+};
+use crate::{
+    kinds,
+    tree::{Items, Kind, ROOT_ITEM, Tree},
+};
+
+const SCANNER: &str = "/run/wrappers/bin/disktree-scan";
+const FIRST_LOOK: Duration = Duration::from_millis(700);
+const LEAST_PAUSE: Duration = Duration::from_secs(1);
+const PAUSE_PER_WORK: u32 = 3;
+const OTHER: &str = "Other";
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Progress {
+    Scanning { share: Option<f32> },
+    Finished,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub reason: String,
+    pub unreadable_folders: usize,
+    pub unreadable_bytes: Option<u64>,
+}
+
+pub struct Update {
+    pub tree: Tree,
+    pub usage: Usage,
+    pub progress: Progress,
+    pub limits: Option<Limits>,
+}
+
+pub struct Scan {
+    updates: Reader<Update>,
+    stop: Arc<AtomicBool>,
+    scanner: Arc<Mutex<Option<Child>>>,
+}
+
+impl Scan {
+    pub fn installed(notify: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::start(Command::new(SCANNER), notify)
+    }
+
+    pub fn start(command: Command, notify: impl Fn() + Send + Sync + 'static) -> Self {
+        let (writer, updates) = latest();
+        let stop = Arc::new(AtomicBool::new(false));
+        let scanner = Arc::new(Mutex::new(None));
+        let worker = Worker {
+            writer,
+            notify: Box::new(notify),
+            stop: stop.clone(),
+            scanner: scanner.clone(),
+            kinds: kinds::known_folders(&home()),
+            mounts: host::mounts().unwrap_or_default(),
+        };
+        thread::spawn(move || worker.run(command));
+        Self {
+            updates,
+            stop,
+            scanner,
+        }
+    }
+
+    pub fn latest(&self) -> Option<Update> {
+        self.updates.take()
+    }
+
+    pub fn wait(&self) -> Option<Update> {
+        self.updates.wait()
+    }
+}
+
+impl Drop for Scan {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        stop_scanner(&self.scanner);
+    }
+}
+
+fn stop_scanner(scanner: &Mutex<Option<Child>>) {
+    let running = scanner.lock().unwrap().take();
+    if let Some(mut scanner) = running
+        && scanner.kill().is_ok()
+    {
+        let _ = scanner.wait();
+    }
+}
+
+pub fn home() -> PathBuf {
+    env::home_dir().unwrap_or_else(|| "/".into())
+}
+
+struct Worker {
+    writer: Writer<Update>,
+    notify: Box<dyn Fn() + Send + Sync>,
+    stop: Arc<AtomicBool>,
+    scanner: Arc<Mutex<Option<Child>>>,
+    kinds: Vec<(String, Kind)>,
+    mounts: Vec<Mount>,
+}
+
+#[derive(Default)]
+struct Received {
+    plan: Vec<Subvolume>,
+    leaves: Leaves,
+}
+
+impl Received {
+    fn accept(&mut self, id: u32, records: Vec<u8>) {
+        let index = id as usize;
+        if self.leaves.len() <= index {
+            self.leaves.resize(index + 1, None);
+        }
+        self.leaves[index] = Some(records.into());
+    }
+
+    fn share(&self) -> Option<f32> {
+        let planned: HashSet<_> = self
+            .plan
+            .iter()
+            .flat_map(|subvolume| &subvolume.leaves)
+            .collect();
+        let has_arrived = |id: &&&u32| self.leaves.get(***id as usize).is_some_and(Option::is_some);
+        let arrived = planned.iter().filter(has_arrived).count();
+        (!planned.is_empty()).then(|| arrived as f32 / planned.len() as f32)
+    }
+}
+
+impl Worker {
+    fn run(self, command: Command) {
+        self.send(Update {
+            tree: self.tree(&Items::default()),
+            usage: self.usage(),
+            progress: Progress::Scanning { share: None },
+            limits: None,
+        });
+        if let Err(reason) = self.full_scan(command)
+            && !self.stop.load(Ordering::Relaxed)
+        {
+            self.limited_scan(reason);
+        }
+    }
+
+    fn launch(&self, mut command: Command) -> Result<ChildStdout, String> {
+        let mut scanner = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => "The disk scanner isn't installed.".to_owned(),
+                io::ErrorKind::PermissionDenied => {
+                    "Your account isn't allowed to use the disk scanner.".to_owned()
+                }
+                _ => format!("The disk scanner couldn't start: {error}."),
+            })?;
+        let output = scanner.stdout.take();
+        let mut running = self.scanner.lock().unwrap();
+        if self.stop.load(Ordering::Relaxed) {
+            let _ = scanner.kill();
+            let _ = scanner.wait();
+            return Err("The scan was stopped.".to_owned());
+        }
+        *running = Some(scanner);
+        output.ok_or_else(|| "The disk scanner has no output.".to_owned())
+    }
+
+    fn full_scan(&self, command: Command) -> Result<(), String> {
+        let mut output = BufReader::with_capacity(1 << 20, self.launch(command)?);
+        let received = Mutex::new(Received::default());
+        let finished = AtomicBool::new(false);
+        let result = thread::scope(|scope| {
+            let preview = scope.spawn(|| self.show_progress(&received, &finished));
+            let result = receive(&mut output, &received);
+            finished.store(true, Ordering::Relaxed);
+            preview.thread().unpark();
+            result
+        });
+        drop(output);
+        stop_scanner(&self.scanner);
+        result?;
+        let received = received.into_inner().unwrap();
+        let mut items = assemble(&received.plan, &received.leaves);
+        drop(received);
+        let usage = self.usage();
+        let other = usage.used.saturating_sub(items.placed_bytes());
+        let other = items.add(ROOT_ITEM, OTHER, other);
+        items.describe(other, Kind::System, false);
+        self.send(Update {
+            tree: self.tree(&items),
+            usage,
+            progress: Progress::Finished,
+            limits: None,
+        });
+        Ok(())
+    }
+
+    fn show_progress(&self, received: &Mutex<Received>, finished: &AtomicBool) {
+        let mut pause = FIRST_LOOK;
+        loop {
+            let woken = Instant::now() + pause;
+            while let Some(left) = woken.checked_duration_since(Instant::now()) {
+                if finished.load(Ordering::Relaxed) {
+                    return;
+                }
+                thread::park_timeout(left);
+            }
+            let started = Instant::now();
+            if received.lock().unwrap().plan.is_empty() {
+                pause = FIRST_LOOK;
+                continue;
+            }
+            let (plan, leaves, share) = {
+                let received = received.lock().unwrap();
+                (
+                    received.plan.clone(),
+                    received.leaves.clone(),
+                    received.share(),
+                )
+            };
+            let tree = self.tree(&assemble(&plan, &leaves));
+            if finished.load(Ordering::Relaxed) {
+                return;
+            }
+            self.send(Update {
+                tree,
+                usage: self.usage(),
+                progress: Progress::Scanning { share },
+                limits: None,
+            });
+            pause = next_pause(started.elapsed());
+        }
+    }
+
+    fn limited_scan(&self, reason: String) {
+        let update = |listing: &Listing, progress: Progress| {
+            let usage = self.usage();
+            let is_finished = progress == Progress::Finished;
+            Update {
+                tree: self.tree(&listing.items),
+                usage,
+                progress,
+                limits: Some(Limits {
+                    reason: reason.clone(),
+                    unreadable_folders: listing.unreadable_folders,
+                    unreadable_bytes: (is_finished && listing.unreadable_folders > 0)
+                        .then(|| usage.least_unread(listing.found))
+                        .flatten(),
+                }),
+            }
+        };
+        let listing = Walk::of_disk(&self.mounts).run(&self.stop, next_pause, |listing| {
+            self.send(update(listing, Progress::Scanning { share: None }));
+        });
+        if !self.stop.load(Ordering::Relaxed) {
+            self.send(update(&listing, Progress::Finished));
+        }
+    }
+
+    fn tree(&self, items: &Items) -> Tree {
+        Tree::new(items, &self.kinds)
+    }
+
+    fn usage(&self) -> Usage {
+        Usage::of_root(&self.mounts).unwrap_or_default()
+    }
+
+    fn send(&self, update: Update) {
+        self.writer.replace(update);
+        (self.notify)();
+    }
+}
+
+fn next_pause(work: Duration) -> Duration {
+    if work.is_zero() {
+        FIRST_LOOK
+    } else {
+        LEAST_PAUSE.max(work * PAUSE_PER_WORK)
+    }
+}
+
+fn receive(output: &mut BufReader<ChildStdout>, received: &Mutex<Received>) -> Result<(), String> {
+    loop {
+        match Message::read(output) {
+            Ok(Message::Plan(plan)) => received.lock().unwrap().plan = plan,
+            Ok(Message::Leaf { id, records }) => received.lock().unwrap().accept(id, records),
+            Ok(Message::Done) => return Ok(()),
+            Ok(Message::Failed(reason)) => {
+                return Err(format!("The disk scanner stopped: {reason}."));
+            }
+            Err(_) => return Err("The disk scanner stopped before it finished.".to_owned()),
+        }
+    }
+}

@@ -14,6 +14,7 @@
       packages.${system}.default = pkgs.rustPlatform.buildRustPackage {
         pname = manifest.package.name;
         inherit (manifest.package) version;
+        outputs = [ "out" "tools" ];
         src = lib.fileset.toSource {
           root = ./.;
           fileset = lib.fileset.unions [
@@ -22,16 +23,26 @@
             ./assets
             ./examples
             ./fixtures
+            ./scanner
             ./src
             ./tests
           ];
         };
         cargoLock.lockFile = ./Cargo.lock;
+        cargoBuildFlags = [ "--workspace" "--bins" "--examples" ];
+        cargoTestFlags = [ "--workspace" ];
+        postInstall = ''
+          install -Dm755 -t $tools/bin target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release/examples/scan_report
+        '';
         postFixup = ''
           patchelf --add-rpath ${lib.makeLibraryPath runtimeLibraries} $out/bin/disktree
         '';
         meta.mainProgram = "disktree";
       };
+
+      nixosModules.default = import ./nix/module.nix self;
+
+      checks.${system}.module = pkgs.testers.runNixOSTest (import ./nix/test.nix self);
 
       devShells.${system}.default = pkgs.mkShell {
         packages = [

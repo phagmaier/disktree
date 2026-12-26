@@ -11,7 +11,8 @@ A small read-only program does the scanning with extra access. The app starts it
 **Constraints.**
 
 - `security.wrappers` grants `CAP_DAC_READ_SEARCH` and nothing else, executable only by `wheel`. DT-002 confirmed that this is enough to open the disk for reading as an ordinary user. It can't write.
-- That still allows reading any file, so the scanner stays small: no network, no writing, no running other programs, no environment-controlled behaviour, and no caller-supplied paths. It drops the capability once the disk and `/boot` are open, and reads only metadata from the disk.
+- That still allows reading any file, so the scanner stays small: no network, no writing, no running other programs, no environment-controlled behaviour, and no caller-supplied paths. It drops the capability once the disk is open and `/boot` is listed, before any other thread starts, and reads only metadata from the disk.
+- It marks itself untraceable first. Otherwise, once the capability is gone, any program run by the user could copy its open disk handle and read file contents.
 - It parses nothing from the app beyond a fixed set of options.
 
 **Consequence.** Any program running as the user can start the scanner and read file names and sizes across the disk. On these machines that adds little, because `wheel` already has passwordless `sudo`.

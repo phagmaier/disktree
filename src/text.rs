@@ -85,6 +85,12 @@ pub fn fit(painter: &Painter, text: &str, style: TextStyle, width: f32) -> Optio
     Some(shorten(*longest))
 }
 
+pub fn wrap(painter: &Painter, text: &str, style: TextStyle, width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::single_section(text.to_owned(), style.format());
+    job.wrap.max_width = width;
+    painter.layout_job(job)
+}
+
 pub fn draw(painter: &Painter, x: f32, baseline: f32, galley: Arc<Galley>, color: Color32) {
     let scale = painter.pixels_per_point();
     let snapped = Pos2::new(x, baseline).round_to_pixels(scale);

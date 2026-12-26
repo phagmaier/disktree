@@ -46,6 +46,16 @@ impl Map {
         self.focus
     }
 
+    pub fn is_moving(&self, now: f64) -> bool {
+        self.transition.is_moving(now)
+    }
+
+    pub fn replace(&mut self, tree: &Tree, focus: NodeId) {
+        self.focus = focus;
+        self.layout = Layout::new(tree, focus, self.size);
+        self.transition = Transition::still(&self.layout);
+    }
+
     pub fn zoom(&mut self, tree: &Tree, focus: NodeId, now: f64) {
         if focus == self.focus {
             return;
@@ -80,6 +90,7 @@ impl Map {
             Block {
                 painter: &faded,
                 node: tree.node(frame.cell.node),
+                name: tree.name(frame.cell.node),
                 rect: frame.rect.translate(origin.to_vec2()),
                 moving,
             }
@@ -89,7 +100,7 @@ impl Map {
         let response = ui.interact(area, Id::unique("map"), Sense::click());
         let pointer = response.hover_pos()?;
         let node = self.layout.deepest_at((pointer - origin).to_pos2())?.node;
-        let can_open = node != self.focus && !tree.node(node).children.is_empty();
+        let can_open = node != self.focus && tree.node(node).has_children();
         if can_open {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -100,6 +111,7 @@ impl Map {
 struct Block<'a> {
     painter: &'a Painter,
     node: &'a Node,
+    name: &'a str,
     rect: Rect,
     moving: bool,
 }
@@ -161,7 +173,7 @@ impl Block<'_> {
             self.write(self.painter, right - width, baseline, amount, MID);
             right -= width + 10.0;
         }
-        if let Some(name) = text::fit(self.painter, &self.node.name, FOLDER_NAME, right - left) {
+        if let Some(name) = text::fit(self.painter, self.name, FOLDER_NAME, right - left) {
             self.write(self.painter, left, baseline, name, INK);
         }
     }
@@ -199,7 +211,7 @@ impl Block<'_> {
 
         if height < 54.0 {
             let baseline = self.rect.center().y + 4.5;
-            let Some(name) = text::fit(&painter, &self.node.name, SHORT_NAME, room) else {
+            let Some(name) = text::fit(&painter, self.name, SHORT_NAME, room) else {
                 return;
             };
             let name_width = name.size().x;
@@ -214,7 +226,7 @@ impl Block<'_> {
         }
 
         let top = self.rect.top() + padding;
-        if let Some(name) = text::fit(&painter, &self.node.name, BLOCK_NAME, room) {
+        if let Some(name) = text::fit(&painter, self.name, BLOCK_NAME, room) {
             write(name, left, top + 11.0, 13.5);
         }
         let mut size = ((width * height).sqrt() / 6.5).clamp(14.0, 38.0);

@@ -597,6 +597,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32c"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
+dependencies = [
+ "rustc_version",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -627,7 +636,22 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 name = "disktree"
 version = "0.1.0"
 dependencies = [
+ "disktree-scanner",
  "eframe",
+ "flate2",
+ "rustix 1.1.7",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "disktree-scanner"
+version = "0.1.0"
+dependencies = [
+ "crc32c",
+ "flate2",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
 ]

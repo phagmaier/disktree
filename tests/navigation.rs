@@ -18,7 +18,7 @@ struct Session {
 impl Session {
     fn open() -> Self {
         let ctx = Context::default();
-        let app = App::new(&ctx);
+        let app = App::sample(&ctx);
         let mut session = Self {
             ctx,
             app,
@@ -46,7 +46,7 @@ impl Session {
         output.drop_without_applying_deltas();
     }
 
-    fn click(&mut self, pos: Pos2) -> &str {
+    fn click(&mut self, pos: Pos2) -> String {
         let button = |pressed| Event::PointerButton {
             pos,
             button: PointerButton::Primary,
@@ -59,7 +59,7 @@ impl Session {
         self.app.open_folder()
     }
 
-    fn press(&mut self, key: Key) -> &str {
+    fn press(&mut self, key: Key) -> String {
         self.send(vec![Event::Key {
             key,
             physical_key: None,

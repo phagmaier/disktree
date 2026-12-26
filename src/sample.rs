@@ -1,8 +1,11 @@
 use serde::Deserialize;
 
-use crate::tree::{Content, Entry, Kind, Tree};
+use crate::{
+    scan::Usage,
+    tree::{Items, Kind, ROOT_ITEM, Tree},
+};
 
-pub const DISK_BYTES: u64 = 918_000_000_000;
+const DISK_BYTES: u64 = 918_000_000_000;
 
 #[derive(Deserialize)]
 struct SampleEntry {
@@ -14,25 +17,33 @@ struct SampleEntry {
     reclaim: Option<String>,
 }
 
+pub fn usage(tree: &Tree) -> Usage {
+    let used = tree.node(tree.root()).bytes;
+    Usage {
+        capacity: DISK_BYTES,
+        used,
+        data: None,
+        free: DISK_BYTES - used,
+    }
+}
+
 pub fn tree() -> Tree {
     let root: SampleEntry = serde_json::from_str(include_str!("../fixtures/sample.json"))
         .expect("the embedded sample is valid");
-    Tree::new(root.into())
+    let mut items = Items::default();
+    add_children(&mut items, ROOT_ITEM, root);
+    Tree::new(&items, &[])
 }
 
-impl From<SampleEntry> for Entry {
-    fn from(sample: SampleEntry) -> Self {
-        let content = match sample.children {
-            Some(children) => Content::Folder(children.into_iter().map(Entry::from).collect()),
-            None => Content::Item {
-                bytes: (sample.gigabytes * 1e9).round() as u64,
-                kind: kind_named(sample.kind.as_deref()),
-                reclaimable: sample.reclaim.is_some_and(|group| group != "docker"),
-            },
-        };
-        Entry {
-            name: sample.name,
-            content,
+fn add_children(items: &mut Items, parent: u32, folder: SampleEntry) {
+    for entry in folder.children.into_iter().flatten() {
+        let bytes = (entry.gigabytes * 1e9).round() as u64;
+        let item = items.add(parent, &entry.name, bytes);
+        if entry.children.is_some() {
+            add_children(items, item, entry);
+        } else {
+            let reclaimable = entry.reclaim.is_some_and(|group| group != "docker");
+            items.describe(item, kind_named(entry.kind.as_deref()), reclaimable);
         }
     }
 }

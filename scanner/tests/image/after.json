@@ -1,0 +1,21 @@
+{
+ "sizes": {
+  ".": 4810326,
+  "plain": 1150976,
+  "packed": 98304,
+  "packed/text": 98304,
+  "linked": 307200,
+  "linked/one": 307200,
+  "linked/two": 307200,
+  "shared": 782336,
+  "shared/first": 716800,
+  "small": 2097156,
+  "small/inline": 4,
+  "small/reserved": 2097152,
+  "store": 204800,
+  "a folder/ünï/a file": 6,
+  "nested": 155648,
+  "many": 13900
+ },
+ "paths": 2837
+}

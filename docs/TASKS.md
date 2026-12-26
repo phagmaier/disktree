@@ -4,27 +4,23 @@ Spec: [SPEC.md](SPEC.md)
 
 ## Status
 
-- Next: DT-003
-- Last done: DT-002
+- Next: DT-004
+- Last done: DT-003
+- To try a real scan without installing the module, build with `cargo build --release --workspace --examples` and pass `scanner/run-with-access.sh` to the `scan_report` or `zoom_frames` example. The module's own check is `nix build .#checks.x86_64-linux.module`.
 
 ## M1 — Prove the look and the speed
 
-- [ ] DT-003 — Scan the real disk and show it
-  - Spec: Scanning, Packaging · ADR 0001, ADR 0003
-  - Includes the scanner, the NixOS module and the limited fallback.
-  - Check that `nix-laptop` has one btrfs device with `single` or `DUP` metadata; the direct read supports nothing else.
-  - Entries arrive in disk order, so filling the map during the first scan must cope with items whose parent folder hasn't been read yet.
-  - Done when: the size, total and refresh time acceptance checks pass on `nix-desktop`; a block replaced during the scan is recovered from in a test; links, shared extents, compressed files and unreadable folders have fixture tests; closing the window leaves no process; and without the module the app reports what it can't see.
-
 - [ ] DT-004 — Open instantly from the saved scan
-  - Spec: Scanning · Depends on: DT-003
+  - Spec: Scanning
   - Done when: a second launch shows the map within one second; an interrupted refresh keeps the old scan; a damaged saved scan is reported and replaced by a fresh one; and a refresh keeps the user's place and selection.
 
 ## M2 — Useful to browse
 
 - [ ] DT-005 — Largest tab, details, hover and full keyboard control
-  - Spec: Look and layout · Depends on: DT-003
+  - Spec: Look and layout
   - The panel's space is already reserved, beside the map or under it below 1000 px. Still missing from DT-001's shell: reduced motion (eframe doesn't report the desktop's setting), a path bar that copes with paths wider than the map, and header text that doesn't overlap below about 640 px.
+  - The scanner doesn't send listed sizes yet; the detail panel needs them.
+  - Zooming real data averaged 60.6 fps, but 22 of 999 frames took over 20 ms (worst 67 ms) where sample data had none. Find the cause before adding more to each frame.
   - Done when: every map action works from the keyboard with visible focus, and selecting a list row reveals it on the map.
 
 - [ ] DT-006 — Changed tab
@@ -33,6 +29,7 @@ Spec: [SPEC.md](SPEC.md)
 
 - [ ] DT-007 — Kinds and the Reclaim tab
   - Spec: Look and layout, Reclaim · Depends on: DT-005
+  - `src/kinds.rs` colours by a short list of known folders; everything else in the home folder counts as apps.
   - Done when: a `target` folder with no project marker is not offered; each entry states its cost; and Docker is shown but not counted.
 
 - [ ] DT-008 — Nix tab
