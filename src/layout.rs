@@ -1,0 +1,180 @@
+use std::collections::HashMap;
+
+use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
+
+use crate::tree::{NodeId, Tree};
+
+const MAX_DEPTH: usize = 4;
+const HEADER_HEIGHT: f64 = 24.0;
+const PADDING: f64 = 4.0;
+const GAP: f64 = 1.0;
+const MIN_OPEN_WIDTH: f64 = 52.0;
+const MIN_OPEN_HEIGHT: f64 = 46.0;
+const MIN_DRAWN_SIDE: f64 = 2.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cell {
+    pub node: NodeId,
+    pub depth: usize,
+    pub open: bool,
+    pub rect: Rect,
+}
+
+#[derive(Default)]
+pub struct Layout {
+    pub cells: Vec<Cell>,
+    index: HashMap<NodeId, usize>,
+}
+
+impl Layout {
+    pub fn new(tree: &Tree, focus: NodeId, size: Vec2) -> Self {
+        let mut layout = Self::default();
+        let area = Area {
+            x: 0.0,
+            y: 0.0,
+            width: size.x.into(),
+            height: size.y.into(),
+        };
+        layout.place(tree, focus, area, 0);
+        layout
+    }
+
+    pub fn get(&self, node: NodeId) -> Option<&Cell> {
+        self.index.get(&node).map(|&position| &self.cells[position])
+    }
+
+    pub fn deepest_at(&self, point: Pos2) -> Option<&Cell> {
+        self.cells
+            .iter()
+            .filter(|cell| cell.rect.contains(point))
+            .max_by_key(|cell| cell.depth)
+    }
+
+    fn place(&mut self, tree: &Tree, id: NodeId, area: Area, depth: usize) {
+        let node = tree.node(id);
+        let is_focus = depth == 0;
+        let has_room = area.width > MIN_OPEN_WIDTH && area.height > MIN_OPEN_HEIGHT;
+        let open = !node.children.is_empty() && depth < MAX_DEPTH && (is_focus || has_room);
+        self.index.insert(id, self.cells.len());
+        self.cells.push(Cell {
+            node: id,
+            depth,
+            open,
+            rect: area.rect(),
+        });
+        if !open {
+            return;
+        }
+        let inner = if is_focus { area } else { area.below_header() };
+        for (child, child_area) in squarify(tree, &node.children, inner) {
+            if child_area.width > MIN_DRAWN_SIDE && child_area.height > MIN_DRAWN_SIDE {
+                self.place(tree, child, child_area.shrink(GAP), depth + 1);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Area {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl Area {
+    fn rect(self) -> Rect {
+        Rect::from_min_size(
+            pos2(self.x as f32, self.y as f32),
+            vec2(self.width as f32, self.height as f32),
+        )
+    }
+
+    fn below_header(self) -> Self {
+        Self {
+            x: self.x + PADDING,
+            y: self.y + HEADER_HEIGHT,
+            width: self.width - PADDING * 2.0,
+            height: self.height - HEADER_HEIGHT - PADDING,
+        }
+    }
+
+    fn shrink(self, margin: f64) -> Self {
+        Self {
+            x: self.x + margin,
+            y: self.y + margin,
+            width: self.width - margin * 2.0,
+            height: self.height - margin * 2.0,
+        }
+    }
+}
+
+fn squarify(tree: &Tree, children: &[NodeId], area: Area) -> Vec<(NodeId, Area)> {
+    let total: f64 = children.iter().map(|&id| tree.node(id).bytes as f64).sum();
+    if total <= 0.0 || area.width <= 0.0 || area.height <= 0.0 {
+        return Vec::new();
+    }
+    let scale = area.width * area.height / total;
+    let mut waiting: Vec<_> = children
+        .iter()
+        .map(|&id| (id, tree.node(id).bytes as f64 * scale))
+        .collect();
+    let mut free = area;
+    let mut placed = Vec::with_capacity(children.len());
+    while !waiting.is_empty() {
+        let side = free.width.min(free.height);
+        let row: Vec<_> = waiting.drain(..best_row_length(&waiting, side)).collect();
+        let thickness = row.iter().map(|(_, surface)| surface).sum::<f64>() / side;
+        let stacked = free.width >= free.height;
+        let mut offset = 0.0;
+        for (id, surface) in row {
+            let length = surface / thickness;
+            let spot = if stacked {
+                Area {
+                    x: free.x,
+                    y: free.y + offset,
+                    width: thickness,
+                    height: length,
+                }
+            } else {
+                Area {
+                    x: free.x + offset,
+                    y: free.y,
+                    width: length,
+                    height: thickness,
+                }
+            };
+            placed.push((id, spot));
+            offset += length;
+        }
+        if stacked {
+            free.x += thickness;
+            free.width -= thickness;
+        } else {
+            free.y += thickness;
+            free.height -= thickness;
+        }
+    }
+    placed
+}
+
+fn best_row_length(waiting: &[(NodeId, f64)], side: f64) -> usize {
+    let largest = waiting[0].1;
+    let mut sum = largest;
+    let mut worst = worst_ratio(largest, largest, sum, side);
+    for (position, &(_, surface)) in waiting.iter().enumerate().skip(1) {
+        let next = worst_ratio(largest, surface, sum + surface, side);
+        if next > worst {
+            return position;
+        }
+        sum += surface;
+        worst = next;
+    }
+    waiting.len()
+}
+
+fn worst_ratio(largest: f64, smallest: f64, sum: f64, side: f64) -> f64 {
+    let side_squared = side * side;
+    let sum_squared = sum * sum;
+    (side_squared * largest / sum_squared).max(sum_squared / (side_squared * smallest))
+}

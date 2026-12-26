@@ -1,0 +1,31 @@
+use eframe::egui::Color32;
+
+use crate::tree::Kind;
+
+pub const BACKGROUND: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1e);
+pub const SURFACE: Color32 = Color32::from_rgb(0x23, 0x23, 0x26);
+pub const LINE: Color32 = Color32::from_rgb(0x36, 0x36, 0x3a);
+pub const INK: Color32 = Color32::from_rgb(0xe8, 0xe6, 0xe1);
+pub const MID: Color32 = Color32::from_rgb(0x9a, 0x98, 0x94);
+pub const TILE_INK: Color32 = Color32::from_rgb(0x12, 0x12, 0x14);
+pub const STRIPE_RGB: [u8; 3] = [0x12, 0x12, 0x14];
+pub const STRIPE_OPACITY: f32 = 0.26;
+
+pub const LEGEND: [(Kind, &str); 5] = [
+    (Kind::Nix, "Nix"),
+    (Kind::Apps, "Apps & games"),
+    (Kind::Projects, "Projects"),
+    (Kind::Media, "Media"),
+    (Kind::System, "System"),
+];
+
+pub fn kind_color(kind: Kind) -> Color32 {
+    match kind {
+        Kind::Nix => Color32::from_rgb(0x5b, 0x8f, 0xe6),
+        Kind::Apps => Color32::from_rgb(0xd0, 0x8a, 0x2a),
+        Kind::Projects => Color32::from_rgb(0x1f, 0x8f, 0x63),
+        Kind::Media => Color32::from_rgb(0xc4, 0x5f, 0xa8),
+        Kind::System => Color32::from_rgb(0x85, 0x83, 0x8a),
+        Kind::Mixed => Color32::from_rgb(0x3a, 0x3a, 0x3f),
+    }
+}

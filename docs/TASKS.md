@@ -4,7 +4,7 @@ Spec: [SPEC.md](SPEC.md)
 
 ## Status
 
-- Next: DT-001
+- Next: DT-001, waiting only for the user to judge its text and motion
 - Last done: none
 
 ## M1 — Prove the look and the speed
@@ -13,8 +13,8 @@ DT-001 and DT-002 don't depend on each other. Both can overturn a decision, so t
 
 - [ ] DT-001 — Draw the Blocks map from sample data in a real window
   - Spec: Look and layout · ADR 0002
-  - Start by creating the Git repository, flake and development shell. Index the egui docs with `index-docs`; the local docs server didn't have them.
-  - Use the prototype's sample data as a fixture.
+  - Built and measured; figures are in ADR 0002. Run `nix run`, and compare with `docs/prototypes/blocks.html`.
+  - Remaining: the user agrees the text and motion look right.
   - Done when: `nix run` opens a Wayland window whose block bounds and colours match the prototype at 1440×900, checked by measuring a capture; zooming in and out holds 60 fps at 1920×1080; and the user agrees the text and motion look right. Otherwise ADR 0002 is revised.
 
 - [ ] DT-002 — Measure the ways to scan on the real disk
@@ -36,6 +36,7 @@ DT-001 and DT-002 don't depend on each other. Both can overturn a decision, so t
 
 - [ ] DT-005 — Largest tab, details, hover and full keyboard control
   - Spec: Look and layout · Depends on: DT-003
+  - The panel's space is already reserved, beside the map or under it below 1000 px. Still missing from DT-001's shell: reduced motion (eframe doesn't report the desktop's setting), a path bar that copes with paths wider than the map, and header text that doesn't overlap below about 600 px.
   - Done when: every map action works from the keyboard with visible focus, and selecting a list row reveals it on the map.
 
 - [ ] DT-006 — Changed tab

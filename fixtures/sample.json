@@ -1,0 +1,491 @@
+{
+ "name": "/",
+ "children": [
+  {
+   "name": "home",
+   "children": [
+    {
+     "name": "phagmaier",
+     "children": [
+      {
+       "name": ".local",
+       "children": [
+        {
+         "name": "share",
+         "children": [
+          {
+           "name": "Steam",
+           "children": [
+            {
+             "name": "Hades II",
+             "gigabytes": 11.8,
+             "kind": "apps",
+             "listed_gigabytes": 12.1
+            },
+            {
+             "name": "Balatro",
+             "gigabytes": 0.3,
+             "kind": "apps"
+            },
+            {
+             "name": "Hollow Knight Silksong",
+             "gigabytes": 7.4,
+             "kind": "apps",
+             "changed_gigabytes": 7.4,
+             "listed_gigabytes": 8.2
+            },
+            {
+             "name": "Proton Experimental",
+             "gigabytes": 1.6,
+             "kind": "apps",
+             "listed_gigabytes": 2.4
+            },
+            {
+             "name": "shadercache",
+             "gigabytes": 1.9,
+             "kind": "apps",
+             "reclaim": "cache",
+             "note": "Games stutter briefly while it rebuilds",
+             "changed_gigabytes": 0.6
+            }
+           ]
+          },
+          {
+           "name": "mise",
+           "children": [
+            {
+             "name": "rust",
+             "gigabytes": 1.9,
+             "kind": "code",
+             "listed_gigabytes": 3.1
+            },
+            {
+             "name": "go",
+             "gigabytes": 1.3,
+             "kind": "code"
+            },
+            {
+             "name": "node",
+             "gigabytes": 0.9,
+             "kind": "code"
+            },
+            {
+             "name": "zig",
+             "gigabytes": 0.4,
+             "kind": "code"
+            }
+           ]
+          },
+          {
+           "name": "Trash",
+           "gigabytes": 2.3,
+           "kind": "system",
+           "reclaim": "trash",
+           "note": "Files you already deleted",
+           "changed_gigabytes": 0.8
+          },
+          {
+           "name": "zed",
+           "gigabytes": 0.7,
+           "kind": "apps"
+          }
+         ],
+         "protection": "Holds app data"
+        }
+       ],
+       "protection": "Holds app data"
+      },
+      {
+       "name": "Projects",
+       "children": [
+        {
+         "name": "tern",
+         "children": [
+          {
+           "name": "target",
+           "gigabytes": 5.2,
+           "kind": "code",
+           "reclaim": "build",
+           "note": "Next build takes a few minutes",
+           "changed_gigabytes": 3.1,
+           "listed_gigabytes": 9.6
+          },
+          {
+           "name": "assets",
+           "gigabytes": 0.6,
+           "kind": "code"
+          },
+          {
+           "name": ".git",
+           "gigabytes": 0.4,
+           "kind": "code"
+          },
+          {
+           "name": "src",
+           "gigabytes": 0.1,
+           "kind": "code"
+          }
+         ]
+        },
+        {
+         "name": "photo-tools",
+         "children": [
+          {
+           "name": "node_modules",
+           "gigabytes": 1.4,
+           "kind": "code",
+           "reclaim": "build",
+           "note": "Reinstalled with pnpm install"
+          },
+          {
+           "name": "samples",
+           "gigabytes": 0.8,
+           "kind": "code"
+          },
+          {
+           "name": "src",
+           "gigabytes": 0.05,
+           "kind": "code"
+          }
+         ]
+        },
+        {
+         "name": "orbit-sim",
+         "children": [
+          {
+           "name": "target",
+           "gigabytes": 2.7,
+           "kind": "code",
+           "reclaim": "build",
+           "note": "Next build takes a few minutes",
+           "listed_gigabytes": 4.9
+          },
+          {
+           "name": "data",
+           "gigabytes": 1.1,
+           "kind": "code",
+           "listed_gigabytes": 4.2
+          },
+          {
+           "name": "src",
+           "gigabytes": 0.05,
+           "kind": "code"
+          }
+         ]
+        },
+        {
+         "name": "hermes",
+         "gigabytes": 0.3,
+         "kind": "code"
+        }
+       ]
+      },
+      {
+       "name": "Videos",
+       "children": [
+        {
+         "name": "Captures",
+         "children": [
+          {
+           "name": "2026-12-14 session.mkv",
+           "gigabytes": 4.6,
+           "kind": "media",
+           "changed_gigabytes": 4.6
+          },
+          {
+           "name": "2026-11-02 session.mkv",
+           "gigabytes": 2.2,
+           "kind": "media"
+          },
+          {
+           "name": "tern-demo.mp4",
+           "gigabytes": 0.7,
+           "kind": "media"
+          }
+         ]
+        },
+        {
+         "name": "Films",
+         "children": [
+          {
+           "name": "Stalker (1979).mkv",
+           "gigabytes": 4.1,
+           "kind": "media"
+          },
+          {
+           "name": "Playtime (1967).mkv",
+           "gigabytes": 3.2,
+           "kind": "media"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "name": "Pictures",
+       "children": [
+        {
+         "name": "Camera 2025",
+         "gigabytes": 2.4,
+         "kind": "media"
+        },
+        {
+         "name": "Camera 2024",
+         "gigabytes": 1.7,
+         "kind": "media"
+        },
+        {
+         "name": "Wallpapers",
+         "gigabytes": 0.6,
+         "kind": "media"
+        }
+       ]
+      },
+      {
+       "name": "Music",
+       "children": [
+        {
+         "name": "FLAC",
+         "gigabytes": 2.6,
+         "kind": "media"
+        },
+        {
+         "name": "Mixes",
+         "gigabytes": 0.5,
+         "kind": "media"
+        }
+       ]
+      },
+      {
+       "name": ".cache",
+       "children": [
+        {
+         "name": "uv",
+         "gigabytes": 2.1,
+         "kind": "apps",
+         "reclaim": "cache",
+         "note": "Rebuilt automatically when next needed",
+         "changed_gigabytes": 0.9
+        },
+        {
+         "name": "chromium",
+         "gigabytes": 1.7,
+         "kind": "apps",
+         "reclaim": "cache",
+         "note": "Rebuilt automatically when next needed"
+        },
+        {
+         "name": "pnpm",
+         "gigabytes": 1.2,
+         "kind": "apps",
+         "reclaim": "cache",
+         "note": "Rebuilt automatically when next needed"
+        },
+        {
+         "name": "mesa_shader_cache",
+         "gigabytes": 0.4,
+         "kind": "apps",
+         "reclaim": "cache",
+         "note": "Rebuilt automatically when next needed"
+        },
+        {
+         "name": "thumbnails",
+         "gigabytes": 0.2,
+         "kind": "apps",
+         "reclaim": "cache",
+         "note": "Rebuilt automatically when next needed"
+        }
+       ]
+      },
+      {
+       "name": ".cargo",
+       "children": [
+        {
+         "name": "registry",
+         "gigabytes": 2.6,
+         "kind": "code",
+         "reclaim": "cache",
+         "note": "Downloaded again on the next build"
+        },
+        {
+         "name": "bin",
+         "gigabytes": 0.2,
+         "kind": "code"
+        }
+       ]
+      },
+      {
+       "name": "Downloads",
+       "children": [
+        {
+         "name": "nixos-27.05.iso",
+         "gigabytes": 2.9,
+         "kind": "media",
+         "changed_gigabytes": 2.9
+        },
+        {
+         "name": "38 smaller files",
+         "gigabytes": 0.7,
+         "kind": "media"
+        }
+       ]
+      },
+      {
+       "name": ".config",
+       "gigabytes": 0.6,
+       "kind": "apps",
+       "protection": "Holds your settings"
+      }
+     ],
+     "protection": "Your home folder"
+    }
+   ],
+   "protection": "System folder"
+  },
+  {
+   "name": "nix",
+   "children": [
+    {
+     "name": "store",
+     "children": [
+      {
+       "name": "Current system",
+       "children": [
+        {
+         "name": "chromium",
+         "gigabytes": 0.8,
+         "kind": "nix"
+        },
+        {
+         "name": "linux-firmware",
+         "gigabytes": 1.1,
+         "kind": "nix"
+        },
+        {
+         "name": "llvm",
+         "gigabytes": 1.4,
+         "kind": "nix"
+        },
+        {
+         "name": "webkitgtk",
+         "gigabytes": 0.9,
+         "kind": "nix"
+        },
+        {
+         "name": "mesa",
+         "gigabytes": 0.7,
+         "kind": "nix"
+        },
+        {
+         "name": "hyprland & shell",
+         "gigabytes": 1.2,
+         "kind": "nix"
+        },
+        {
+         "name": "fonts",
+         "gigabytes": 1.6,
+         "kind": "nix"
+        },
+        {
+         "name": "412 smaller packages",
+         "gigabytes": 7.9,
+         "kind": "nix"
+        }
+       ]
+      },
+      {
+       "name": "Only in old generations",
+       "gigabytes": 9.4,
+       "kind": "nix",
+       "reclaim": "nix",
+       "note": "You can no longer roll back to them",
+       "changed_gigabytes": 1.8
+      },
+      {
+       "name": "Dev shells",
+       "children": [
+        {
+         "name": "tern shell",
+         "gigabytes": 2.3,
+         "kind": "nix"
+        },
+        {
+         "name": "orbit-sim shell",
+         "gigabytes": 1.9,
+         "kind": "nix"
+        }
+       ]
+      },
+      {
+       "name": "Not used by anything",
+       "gigabytes": 3.1,
+       "kind": "nix",
+       "reclaim": "nix",
+       "note": "Downloaded again if needed",
+       "changed_gigabytes": -2.2
+      }
+     ]
+    }
+   ],
+   "protection": "Managed by Nix"
+  },
+  {
+   "name": "var",
+   "children": [
+    {
+     "name": "lib",
+     "children": [
+      {
+       "name": "docker",
+       "gigabytes": 6.3,
+       "kind": "system",
+       "reclaim": "docker",
+       "note": "Shown only. Use docker image prune"
+      },
+      {
+       "name": "41 smaller folders",
+       "gigabytes": 0.9,
+       "kind": "system"
+      }
+     ]
+    },
+    {
+     "name": "log",
+     "children": [
+      {
+       "name": "journal",
+       "gigabytes": 1.4,
+       "kind": "system",
+       "changed_gigabytes": 0.3
+      }
+     ]
+    },
+    {
+     "name": "cache",
+     "gigabytes": 0.3,
+     "kind": "system"
+    }
+   ],
+   "protection": "System folder"
+  },
+  {
+   "name": "boot",
+   "gigabytes": 0.12,
+   "kind": "system",
+   "protection": "System folder"
+  },
+  {
+   "name": "root",
+   "gigabytes": 0.2,
+   "kind": "system",
+   "protection": "System folder"
+  },
+  {
+   "name": "etc",
+   "gigabytes": 0.02,
+   "kind": "system",
+   "protection": "System folder"
+  }
+ ],
+ "protection": "The whole disk"
+}
