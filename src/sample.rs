@@ -1,11 +1,14 @@
+use jiff::Timestamp;
 use serde::Deserialize;
 
 use crate::{
+    changes::Changes,
     scan::Usage,
     tree::{Items, Kind, ROOT_ITEM, Tree},
 };
 
 const DISK_BYTES: u64 = 918_000_000_000;
+const COMPARED_SECOND: i64 = 1_797_681_600;
 
 #[derive(Deserialize)]
 struct SampleEntry {
@@ -14,6 +17,8 @@ struct SampleEntry {
     #[serde(default)]
     gigabytes: f64,
     listed_gigabytes: Option<f64>,
+    #[serde(default)]
+    changed_gigabytes: f64,
     kind: Option<String>,
     reclaim: Option<String>,
 }
@@ -29,21 +34,36 @@ pub fn usage(tree: &Tree) -> Usage {
 }
 
 pub fn tree() -> Tree {
+    tree_sized(|entry| entry.gigabytes)
+}
+
+pub fn changes(tree: &Tree) -> Changes {
+    let earlier = tree_sized(|entry| entry.gigabytes - entry.changed_gigabytes);
+    let taken = Timestamp::from_second(COMPARED_SECOND).expect("the date is in range");
+    Changes::between(&earlier, tree, taken)
+}
+
+fn tree_sized(gigabytes: fn(&SampleEntry) -> f64) -> Tree {
     let root: SampleEntry = serde_json::from_str(include_str!("../fixtures/sample.json"))
         .expect("the embedded sample is valid");
     let mut items = Items::default();
-    add_children(&mut items, ROOT_ITEM, root);
+    add_children(&mut items, ROOT_ITEM, root, gigabytes);
     Tree::new(&items, &[])
 }
 
-fn add_children(items: &mut Items, parent: u32, folder: SampleEntry) {
+fn add_children(
+    items: &mut Items,
+    parent: u32,
+    folder: SampleEntry,
+    gigabytes: fn(&SampleEntry) -> f64,
+) {
     for entry in folder.children.into_iter().flatten() {
-        let item = items.add(parent, &entry.name, bytes(entry.gigabytes));
+        let item = items.add(parent, &entry.name, bytes(gigabytes(&entry)));
         if let Some(listed) = entry.listed_gigabytes {
             items.set_listed(item, bytes(listed));
         }
         if entry.children.is_some() {
-            add_children(items, item, entry);
+            add_children(items, item, entry, gigabytes);
         } else {
             let reclaimable = entry.reclaim.is_some_and(|group| group != "docker");
             items.describe(item, kind_named(entry.kind.as_deref()), reclaimable);

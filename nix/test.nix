@@ -98,16 +98,19 @@ self:
         machine.sleep(3)
         machine.succeed(as_alice(f"{window} grim /tmp/window.png"))
         machine.copy_from_machine("/tmp/window.png")
-        saved = "/home/alice/.local/state/disktree/latest.scan"
-        machine.wait_for_file(saved, timeout=60)
+        folder = "/home/alice/.local/state/disktree"
+        scans = f"find {folder} -name '*.scan'"
+        machine.wait_until_succeeds(f"test $({scans} | wc -l) = 2", timeout=60)
         machine.succeed(as_alice(f"{message} [app_id=disktree] kill"))
         machine.wait_until_fails("pgrep disktree", timeout=10)
 
-    with subtest("The scan is saved for alice only and the next launch replaces it"):
-        assert machine.succeed(f"stat -c '%a %U' {saved}").strip() == "600 alice"
-        first = machine.succeed(f"stat -c %i {saved}")
+    with subtest("Scans are saved for alice only and the next launch replaces the newest, not the day's first"):
+        owners = machine.succeed(f"{scans} -exec stat -c '%a %U' {{}} +").splitlines()
+        assert owners == ["600 alice"] * 2, owners
+        first, second = machine.succeed(f"{scans} | sort").splitlines()
         machine.succeed(as_alice(f"{window} disktree >/tmp/disktree.log 2>&1 &"))
-        machine.wait_until_succeeds(f"test $(stat -c %i {saved}) != {first.strip()}", timeout=60)
+        machine.wait_until_succeeds(f"test ! -e {second} && test $({scans} | wc -l) = 2", timeout=60)
+        machine.succeed(f"test -e {first}")
         machine.succeed(as_alice(f"{message} [app_id=disktree] kill"))
         machine.wait_until_fails("pgrep disktree", timeout=10)
   '';

@@ -1,4 +1,5 @@
 pub mod app;
+pub mod changes;
 mod format;
 mod kinds;
 pub mod layout;
@@ -9,6 +10,7 @@ mod path_bar;
 pub mod sample;
 pub mod scan;
 mod stripes;
+mod tabs;
 mod text;
 mod theme;
 mod transition;

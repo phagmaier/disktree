@@ -4,21 +4,16 @@ Spec: [SPEC.md](SPEC.md)
 
 ## Status
 
-- Next: DT-006
-- Last done: DT-005
-- To try a real scan without installing the module, build with `cargo build --release --workspace --bins --examples` and pass `scanner/run-with-access.sh` to the `scan_report`, `zoom_frames` or `launch_time` example. These replace the saved scan in `~/.local/state/disktree` unless `XDG_STATE_HOME` points elsewhere. The module's own check is `nix build .#checks.x86_64-linux.module`.
+- Next: DT-007
+- Last done: DT-006
+- To try a real scan without installing the module, build with `cargo build --release --workspace --bins --examples` and pass `scanner/run-with-access.sh` to the `scan_report`, `zoom_frames` or `launch_time` example. These add to the saved scans in `~/.local/state/disktree` unless `XDG_STATE_HOME` points elsewhere. The module's own check is `nix build .#checks.x86_64-linux.module`.
 
 ## M2 — Useful to browse
-
-- [ ] DT-006 — Changed tab
-  - Spec: Changed
-  - `src/panel.rs` only paints the Largest tab's label. Switching tabs, by pointer and keyboard, starts here.
-  - Only `latest.scan` is kept so far (`src/scan/store.rs`, about 58 MB on `nix-desktop`). It records its start time and whether it was limited; limited scans count sizes before compression, so comparing one with a full scan would show false growth.
-  - Done when: fixtures with added, grown, shrunk and deleted items list the right amounts; opening twice in a day keeps the older comparison; and scans past 30 days are removed.
 
 - [ ] DT-007 — Kinds and the Reclaim tab
   - Spec: Look and layout, Reclaim
   - `src/kinds.rs` colours by a short list of known folders; everything else in the home folder counts as apps.
+  - A new tab goes in `src/tabs.rs`, its rows in a `Listing` in `src/panel.rs`, and its greying in `Highlight` (`src/changes.rs`), which `App::switch_to` sets.
   - Done when: a `target` folder with no project marker is not offered; each entry states its cost; and Docker is shown but not counted.
 
 - [ ] DT-008 — Nix tab

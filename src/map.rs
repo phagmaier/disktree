@@ -11,12 +11,13 @@ use eframe::egui::{
 };
 
 use crate::{
+    changes::{Changes, Highlight},
     format,
     layout::{Layout, Undrawn},
     panel::Reaction,
     stripes::Stripes,
     text::{self, TextStyle},
-    theme::{BACKGROUND, DEEP, INK, LINE, MID, RED, SURFACE, TILE_INK, kind_color},
+    theme::{BACKGROUND, DEEP, DIM, INK, LINE, MID, RED, SURFACE, TILE_INK, kind_color},
     transition::{Frame, Transition},
     tree::{Kind, Node, NodeId, Tree},
 };
@@ -33,6 +34,7 @@ const AMOUNT_SIZE_STEP: f32 = 0.5;
 const NEW_LABEL_TIME: Duration = Duration::from_millis(3);
 const NOTICEABLE_SIDE: f32 = 12.0;
 const LEAST_OUTLINE: f32 = 8.0;
+const LEAST_TOLD_CHANGE: u64 = 50_000_000;
 const TIP_NAME: TextStyle = TextStyle::new(14.0, 700.0);
 const TIP_BODY: TextStyle = TextStyle::new(13.0, 400.0);
 const TIP_WIDTH: f32 = 320.0;
@@ -138,7 +140,14 @@ impl Map {
         self.focus = focus;
     }
 
-    pub fn show(&mut self, ui: &Ui, tree: &Tree, stripes: &Stripes, area: Rect) -> Option<Request> {
+    pub fn show(
+        &mut self,
+        ui: &Ui,
+        tree: &Tree,
+        stripes: &Stripes,
+        highlight: Option<&Highlight>,
+        area: Rect,
+    ) -> Option<Request> {
         if area.size() != self.size {
             self.size = area.size();
             self.layout = Layout::new(tree, self.focus, self.size);
@@ -171,6 +180,7 @@ impl Map {
                 name: tree.name(node),
                 rect,
                 moving,
+                is_dimmed: highlight.is_some_and(|highlight| !highlight.covers(tree, node)),
             };
             block.paint(&frame, stripes, origin);
             let is_due = !moving || labelled_before.contains(&node) || spent < NEW_LABEL_TIME;
@@ -274,7 +284,14 @@ impl Map {
         siblings.get(next).copied()
     }
 
-    pub fn mark(&self, ui: &Ui, tree: &Tree, area: Rect, listed: &Reaction) {
+    pub fn mark(
+        &self,
+        ui: &Ui,
+        tree: &Tree,
+        changes: Option<&Changes>,
+        area: Rect,
+        listed: &Reaction,
+    ) {
         if ui.memory(|memory| memory.has_focus(Id::unique("map"))) {
             let ring = area.expand(4.0);
             let stroke = Stroke::new(2.0, INK);
@@ -299,7 +316,7 @@ impl Map {
             }
         }
         if let Some(pointed) = self.pointed {
-            self.show_tip(&painter, tree, pointed);
+            self.show_tip(&painter, tree, changes, pointed);
         }
     }
 
@@ -311,7 +328,13 @@ impl Map {
         Some(cell.rect.expand2(missing / 2.0))
     }
 
-    fn show_tip(&self, painter: &Painter, tree: &Tree, pointed: Pointed) {
+    fn show_tip(
+        &self,
+        painter: &Painter,
+        tree: &Tree,
+        changes: Option<&Changes>,
+        pointed: Pointed,
+    ) {
         let node = tree.node(pointed.node);
         let whole = tree.node(self.focus).bytes.max(1);
         let share = format::share(node.bytes as f64 / whole as f64);
@@ -326,6 +349,13 @@ impl Map {
             line(tree.title(pointed.node), TIP_NAME, INK, TIP_NAME_HEIGHT, 3),
             line(&size, TIP_BODY, MID, TIP_LINE_HEIGHT, 1),
         ];
+        let change = changes.and_then(|changes| {
+            let change = changes.of(tree, pointed.node);
+            let since = format::local_day(changes.since);
+            (change.amount() >= LEAST_TOLD_CHANGE)
+                .then(|| format!("{} since {since}", change.describe()))
+        });
+        lines.extend(change.map(|text| line(&text, TIP_BODY, MID, TIP_LINE_HEIGHT, 1)));
         lines.extend(undrawn.map(|text| line(&text, TIP_BODY, MID, TIP_LINE_HEIGHT, 2)));
 
         let size = lines.iter().fold(Vec2::ZERO, |size, (_, line)| {
@@ -369,6 +399,7 @@ struct Block<'a> {
     name: &'a str,
     rect: Rect,
     moving: bool,
+    is_dimmed: bool,
 }
 
 impl Block<'_> {
@@ -380,11 +411,22 @@ impl Block<'_> {
             self.fill(self.painter, self.rect, SURFACE, Stroke::new(1.0, LINE));
             return;
         }
-        let color = kind_color(self.node.kind);
-        self.fill(self.painter, self.rect, color, Stroke::NONE);
-        if self.node.reclaimable {
+        self.fill(self.painter, self.rect, self.color(DIM), Stroke::NONE);
+        if self.has_stripes() {
             stripes.cover(self.painter, self.settle(self.rect), origin);
         }
+    }
+
+    fn color(&self, when_dimmed: Color32) -> Color32 {
+        if self.is_dimmed {
+            when_dimmed
+        } else {
+            kind_color(self.node.kind)
+        }
+    }
+
+    fn has_stripes(&self) -> bool {
+        self.node.reclaimable && !self.is_dimmed
     }
 
     fn has_label(&self, frame: &Frame) -> bool {
@@ -406,7 +448,7 @@ impl Block<'_> {
         if frame.cell.open {
             self.label_folder();
         } else {
-            self.label_block(kind_color(self.node.kind));
+            self.label_block();
         }
     }
 
@@ -438,8 +480,7 @@ impl Block<'_> {
         let mut left = min.x + 9.0;
         if self.node.kind != Kind::Mixed {
             let marker = Rect::from_min_size(pos2(left, min.y + 8.0), vec2(9.0, 9.0));
-            let color = kind_color(self.node.kind);
-            self.fill(self.painter, marker, color, Stroke::NONE);
+            self.fill(self.painter, marker, self.color(LINE), Stroke::NONE);
             left += 15.0;
         }
         let mut right = max.x - 9.0;
@@ -454,15 +495,17 @@ impl Block<'_> {
         }
     }
 
-    fn label_block(&self, fill: Color32) {
+    fn label_block(&self) {
         let (width, height) = (self.rect.width(), self.rect.height());
         let painter = self.painter;
-        let color = if self.node.kind == Kind::Mixed {
+        let color = if self.is_dimmed {
+            MID
+        } else if self.node.kind == Kind::Mixed {
             INK
         } else {
             TILE_INK
         };
-        let backing = self.node.reclaimable.then_some(fill);
+        let backing = self.has_stripes().then(|| kind_color(self.node.kind));
         let padding = if width > 70.0 && height > 44.0 {
             10.0
         } else {

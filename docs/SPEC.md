@@ -47,8 +47,12 @@ Excluded: background services or timers, SSH and remote scanning, network shares
 
 ### Changed
 
-- Compares the current scan with the last saved scan that is at least a day old, and names that date. Opening the app twice in a row therefore doesn't blank the tab.
-- Lists items that appeared, grew, shrank or were deleted, largest change first.
+- Compares the finished scan with the last kept scan that is at least 24 hours old, and names that date. Opening the app twice in a row therefore doesn't blank the tab. While a refresh runs, the tab says it is waiting for it.
+- Limited scans are only compared with limited scans, and full scans with full ones, because limited sizes are before compression.
+- Lists items that appeared, grew, shrank or were deleted, largest change first. A folder that is entirely new or gone is one item. The 50 largest are listed; the rest are counted with their total.
+- Blocks stay coloured when they hold, or are inside, a listed change. Choosing a deleted item selects the nearest folder that still exists.
+- Hovering a block that changed by at least 50 MB says by how much, on every tab.
+- A renamed or moved item shows as deleted and new.
 - Changes between two openings are only visible as their total; there is no day-by-day history.
 
 ### Reclaim
@@ -105,7 +109,7 @@ Delegated to the agent:
 - Rust throughout, with egui for the interface: [ADR 0002](adr/0002-rust-and-egui.md).
 - Read metadata directly and in full on every refresh: [ADR 0003](adr/0003-read-metadata-directly.md).
 - Keep the name `disktree`. No code is taken from the existing project.
-- Keep a saved scan per day for 30 days, so Changed always has a comparison and storage stays bounded.
+- Keep a saved scan per day for 30 days, separately for full and limited scans, so Changed always has a comparison and storage stays bounded. After a longer break, the last scan before it stays until a newer one is a day old.
 
 ## Acceptance
 

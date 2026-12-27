@@ -8,6 +8,7 @@ use std::{
 
 use disktree::{
     app::App,
+    changes::{Changes, Comparison},
     scan::{Limits, Progress, Scan, Store, Update, Usage},
     tree::{Items, Kind, ROOT_ITEM, Tree},
 };
@@ -69,6 +70,7 @@ fn update(folders: &[&str], progress: Progress, limits: Option<Limits>) -> Updat
         progress,
         limits,
         notice: None,
+        comparison: Comparison::Pending,
     }
 }
 
@@ -274,4 +276,43 @@ fn selecting_during_the_first_scan_keeps_the_view_there() {
     app.show_update(scanning(&["srv", "var", home]));
     assert_eq!(app.open_folder(), "/");
     assert_eq!(app.selected_item().as_deref(), Some("/var/file"));
+}
+
+#[test]
+fn the_changed_tab_says_why_it_is_empty_until_there_is_a_comparison() {
+    let ctx = Context::default();
+    let mut app = App::scanning(&ctx, |_| idle_scan());
+    app.show_update(update(&["srv"], Progress::Scanning { share: None }, None));
+    shown_text(&mut app, &ctx);
+    app.show_changed(0.0);
+    let text = shown_text(&mut app, &ctx);
+    assert!(text.contains("Ready when this scan finishes."), "{text}");
+
+    let missing = |limits| Update {
+        comparison: Comparison::Missing,
+        ..update(&["srv"], Progress::Finished, limits)
+    };
+    app.show_update(missing(None));
+    let text = shown_text(&mut app, &ctx);
+    assert!(text.contains("needs a full scan"), "{text}");
+    let limits = Limits {
+        reason: String::new(),
+        unreadable_folders: 0,
+        unreadable_bytes: None,
+    };
+    app.show_update(missing(Some(limits)));
+    let text = shown_text(&mut app, &ctx);
+    assert!(text.contains("needs another limited scan"), "{text}");
+
+    let old = update(&["srv", "var"], Progress::Finished, None).tree;
+    let new = update(&["srv"], Progress::Finished, None);
+    let since = "2020-12-19T12:00:00Z".parse().unwrap();
+    app.show_update(Update {
+        comparison: Comparison::Found(Changes::between(&old, &new.tree, since)),
+        ..new
+    });
+    let text = shown_text(&mut app, &ctx);
+    let list = "−80.0 GB\nSince the scan from 19 Dec 2020";
+    assert!(text.contains(list), "{text}");
+    assert!(text.contains("Deleted from"), "{text}");
 }

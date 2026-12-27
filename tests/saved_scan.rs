@@ -6,8 +6,13 @@ use std::{
     time::Duration,
 };
 
-use disktree::scan::{Progress, Scan, Store, Update};
+use disktree::{
+    changes::Comparison,
+    scan::{Progress, Scan, Store, Update},
+    tree::{Items, ROOT_ITEM, Tree},
+};
 use disktree_scanner::protocol::{Message, Record, Subvolume, TOP_LEVEL};
+use jiff::{SignedDuration, Timestamp};
 use tempfile::TempDir;
 
 const FILE_BYTES: u64 = 4_000_000;
@@ -87,7 +92,8 @@ fn has_partial_results(update: &Update) -> bool {
 }
 
 fn saved_file(folder: &TempDir) -> std::path::PathBuf {
-    folder.path().join("saved/latest.scan")
+    let mut saved = fs::read_dir(folder.path().join("saved")).unwrap();
+    saved.next().unwrap().unwrap().path()
 }
 
 #[test]
@@ -154,4 +160,35 @@ fn a_scan_that_cannot_be_saved_says_so() {
     fs::write(folder.path().join("saved"), "in the way").unwrap();
     let notice = finish(&folder, "first").notice.unwrap();
     assert!(notice.contains("couldn't be saved"), "{notice}");
+}
+
+#[test]
+fn a_finished_scan_is_compared_with_one_at_least_a_day_old() {
+    let folder = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        finish(&folder, "kept").comparison,
+        Comparison::Missing
+    ));
+    let store = Store::in_folder(folder.path().join("saved"));
+    let mut items = Items::default();
+    items.add(ROOT_ITEM, "kept", FILE_BYTES);
+    items.add(ROOT_ITEM, "gone", 9_000_000);
+    let two_days_ago = Timestamp::now() - SignedDuration::from_hours(48);
+    let earlier = Tree::new(&items, &[]);
+    store.save(&earlier, two_days_ago, None).unwrap();
+
+    let (scan, _worker) = start_stuck(&folder);
+    let refreshing = until(&scan, has_partial_results);
+    assert!(matches!(refreshing.comparison, Comparison::Pending));
+    drop(scan);
+
+    for _ in 0..2 {
+        let Comparison::Found(changes) = finish(&folder, "kept").comparison else {
+            panic!("the older scan wasn't used");
+        };
+        assert_eq!(changes.since.as_second(), two_days_ago.as_second());
+        let gone = changes.listed.iter().find(|change| change.name == "gone");
+        assert_eq!(gone.unwrap().size.describe(), "−9 MB");
+        assert!(changes.listed.iter().all(|change| change.name != "kept"));
+    }
 }

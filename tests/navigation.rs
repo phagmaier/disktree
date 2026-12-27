@@ -9,6 +9,8 @@ const PROJECTS_HEADER: Pos2 = pos2(850.0, 189.0);
 const HADES_FILE: Pos2 = pos2(200.0, 400.0);
 const WHOLE_DISK: Pos2 = pos2(60.0, 153.0);
 const WIDE: [f32; 2] = [1440.0, 900.0];
+const STOPS_BEFORE_ROWS: usize = 2 + 1 + 2;
+const DIM: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x32);
 const INK: Color32 = Color32::from_rgb(0xe8, 0xe6, 0xe1);
 const RED: Color32 = Color32::from_rgb(0xff, 0x4a, 0x3d);
 
@@ -99,6 +101,16 @@ impl Session {
                 Shape::Rect(rect) if rect.stroke.color == color && rect.stroke.width >= 2.0 => {
                     Some(rect.rect.intersect(clipped.clip_rect))
                 }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn dimmed_blocks(&self) -> Vec<Rect> {
+        self.shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Rect(rect) if rect.fill == DIM => Some(rect.rect),
                 _ => None,
             })
             .collect()
@@ -203,8 +215,7 @@ fn every_tab_stop_shows_where_the_focus_is() {
         assert!(visible.count() > 0, "stop {} is invisible", stops.len());
         stops.push(focused);
     }
-    let path_map_and_rows = 2 + 1 + 14;
-    assert_eq!(stops.len(), path_map_and_rows);
+    assert_eq!(stops.len(), STOPS_BEFORE_ROWS + 14);
 }
 
 #[test]
@@ -232,7 +243,7 @@ fn choosing_a_listed_item_reveals_it_on_the_map() {
     for (row, &item) in largest.iter().enumerate() {
         let mut session = Session::open();
         session.press(Key::Backspace);
-        for _ in 0..3 + row {
+        for _ in 0..STOPS_BEFORE_ROWS + row {
             session.press(Key::Tab);
         }
         session.press(Key::Enter);
@@ -315,7 +326,7 @@ fn a_long_path_stays_inside_a_narrow_window() {
 #[test]
 fn a_row_reached_by_tab_scrolls_into_view() {
     let mut session = Session::with([1440.0, 700.0], Motion::reduced());
-    for _ in 0..3 + 14 {
+    for _ in 0..STOPS_BEFORE_ROWS + 14 {
         session.press(Key::Tab);
     }
     session.settle();
@@ -342,7 +353,7 @@ fn clicking_a_listed_item_selects_it() {
 #[test]
 fn the_outline_follows_the_pointer_over_a_focused_row() {
     let mut session = Session::open();
-    for _ in 0..3 + 5 {
+    for _ in 0..STOPS_BEFORE_ROWS + 5 {
         session.press(Key::Tab);
     }
     session.send(vec![Event::PointerMoved(HADES_FILE)]);
@@ -358,7 +369,7 @@ fn a_focused_row_stays_in_view_when_choosing_it_opens_another_folder() {
     for row in 0..14 {
         let mut session = Session::with([420.0, 620.0], Motion::reduced());
         session.press(Key::Backspace);
-        for _ in 0..3 + row {
+        for _ in 0..STOPS_BEFORE_ROWS + row {
             session.press(Key::Tab);
         }
         let before = session.app.open_folder();
@@ -372,4 +383,89 @@ fn a_focused_row_stays_in_view_when_choosing_it_opens_another_folder() {
         assert!(outlines.iter().any(is_row), "row {row}: {outlines:?}");
     }
     assert!(moved > 0);
+}
+
+#[test]
+fn the_changed_tab_shows_the_whole_disk_and_greys_out_unrelated_blocks() {
+    let mut session = Session::open();
+    assert!(session.dimmed_blocks().is_empty());
+    let tab = session.position_of("Changed").center();
+    assert_eq!(session.click(tab), "/");
+    session.settle();
+    session.position_of("+20.2 GB");
+    let is_date = |(text, _): &(String, Rect)| text.starts_with("Since the scan from 19 Dec");
+    assert!(session.texts().iter().any(is_date));
+    let listed: Vec<_> = session
+        .texts()
+        .into_iter()
+        .filter(|(text, rect)| rect.left() > WIDE[0] - 372.0 && text.starts_with(['+', '−']))
+        .map(|(text, _)| text)
+        .collect();
+    let expected = [
+        "+20.2 GB",
+        "+7.4 GB",
+        "+4.6 GB",
+        "+3.1 GB",
+        "+2.9 GB",
+        "−2.2 GB",
+    ];
+    assert_eq!(listed[..expected.len()], expected);
+
+    let is_dimmed = |session: &Session, name: &str| {
+        let label = session
+            .texts()
+            .into_iter()
+            .find(|(text, rect)| text == name && rect.right() < WIDE[0] - 372.0);
+        let (_, label) = label.unwrap_or_else(|| panic!("{name} has no block"));
+        let mut dimmed = session.dimmed_blocks().into_iter();
+        dimmed.any(|block| block.contains(label.center()))
+    };
+    session
+        .app
+        .zoom_to("/home/phagmaier/.local/share/Steam", session.time);
+    session.settle();
+    assert!(is_dimmed(&session, "Hades II"));
+    assert!(!is_dimmed(&session, "Hollow Knight Silksong"));
+
+    let largest = session.position_of("Largest").center();
+    session.click(largest);
+    session.settle();
+    assert!(session.dimmed_blocks().is_empty());
+    assert_eq!(
+        session.app.open_folder(),
+        "/home/phagmaier/.local/share/Steam"
+    );
+}
+
+#[test]
+fn tabs_and_their_rows_work_from_the_keyboard() {
+    let mut session = Session::with(WIDE, Motion::reduced());
+    for _ in 0..STOPS_BEFORE_ROWS {
+        session.press(Key::Tab);
+    }
+    assert_eq!(session.press(Key::Space), "/");
+    session.position_of("+20.2 GB");
+    session.press(Key::Tab);
+    session.press(Key::Enter);
+    let selected = session.selected().unwrap();
+    assert!(selected.ends_with("Hollow Knight Silksong"), "{selected}");
+}
+
+#[test]
+fn a_block_tells_how_much_it_changed() {
+    let mut session = Session::with(WIDE, Motion::reduced());
+    session
+        .app
+        .zoom_to("/home/phagmaier/.local/share/Steam", 0.0);
+    session.settle();
+    let texts = session.texts();
+    let (_, block) = texts
+        .iter()
+        .find(|(text, _)| text == "Hollow Knight Silksong")
+        .unwrap();
+    session.send(vec![Event::PointerMoved(block.center())]);
+    session.send(vec![]);
+    let texts = session.texts();
+    let is_change = |(text, _): &(String, Rect)| text.starts_with("+7.4 GB since 19 Dec");
+    assert!(texts.iter().any(is_change), "{texts:?}");
 }

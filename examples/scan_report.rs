@@ -1,6 +1,7 @@
 use std::{env, fs, process::Command, time::Instant};
 
 use disktree::{
+    changes::Comparison,
     scan::{Progress, Scan, Store, Update},
     tree::Tree,
 };
@@ -35,6 +36,7 @@ fn main() {
         tree,
         usage,
         limits,
+        comparison,
         ..
     }) = last
     else {
@@ -53,6 +55,14 @@ fn main() {
     println!("{}", data_check(&tree));
     for id in tree.node(tree.root()).children().take(12) {
         println!("{:>16}  {}", tree.node(id).bytes, tree.path(id));
+    }
+    if let Comparison::Found(changes) = comparison {
+        println!("{} since {}", changes.total.describe(), changes.since);
+        for change in changes.listed.iter().take(12) {
+            let (amount, relation) = (change.size.describe(), change.relation());
+            println!("{amount:>16}  {} {relation} {}", change.name, change.folder);
+        }
+        println!("{} smaller changes", changes.unlisted_count);
     }
     for path in paths {
         println!("{:>16}  {path}", size(&tree, &path));

@@ -6,6 +6,7 @@ pub const BACKGROUND: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1e);
 pub const DEEP: Color32 = Color32::from_rgb(0x14, 0x14, 0x16);
 pub const SURFACE: Color32 = Color32::from_rgb(0x23, 0x23, 0x26);
 pub const HOVER: Color32 = Color32::from_rgb(0x2a, 0x2a, 0x2e);
+pub const DIM: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x32);
 pub const LINE: Color32 = Color32::from_rgb(0x36, 0x36, 0x3a);
 pub const INK: Color32 = Color32::from_rgb(0xe8, 0xe6, 0xe1);
 pub const MID: Color32 = Color32::from_rgb(0x9a, 0x98, 0x94);

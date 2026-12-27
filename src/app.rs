@@ -3,9 +3,9 @@ use std::sync::Arc;
 use eframe::egui::{
     self, CentralPanel, Color32, Context, Event, Painter, Rect, Stroke, StrokeKind, Ui, pos2, vec2,
 };
-use jiff::{ZonedDateTime, tz::TimeZone};
 
 use crate::{
+    changes::{Changes, Comparison, Highlight},
     format,
     map::{Map, Request},
     motion::Motion,
@@ -13,6 +13,7 @@ use crate::{
     path_bar, sample,
     scan::{self, Limits, Progress, Scan, Update, Usage},
     stripes::Stripes,
+    tabs::Tab,
     text::{self, TextStyle},
     theme::{BACKGROUND, INK, LEGEND, LINE, MID, SURFACE, kind_color},
     tree::{Items, Kind, NodeId, Tree},
@@ -65,6 +66,8 @@ pub struct App {
     saved_day: Option<String>,
     limits: Option<Limits>,
     notice: Option<String>,
+    comparison: Comparison,
+    highlight: Option<Highlight>,
     scan: Option<Scan>,
     waiting: Option<Update>,
     place: String,
@@ -87,7 +90,12 @@ impl App {
     pub fn sample(ctx: &Context) -> Self {
         let tree = sample::tree();
         let usage = sample::usage(&tree);
-        Self::new(ctx, tree, usage, Status::Sample, SAMPLE_HOME.into(), None)
+        let changes = sample::changes(&tree);
+        let app = Self::new(ctx, tree, usage, Status::Sample, SAMPLE_HOME.into(), None);
+        Self {
+            comparison: Comparison::Found(changes),
+            ..app
+        }
     }
 
     pub fn scanning(ctx: &Context, start: impl FnOnce(Notify) -> Scan) -> Self {
@@ -123,6 +131,8 @@ impl App {
             saved_day: None,
             limits: None,
             notice: None,
+            comparison: Comparison::Pending,
+            highlight: None,
             scan,
             waiting: None,
             place,
@@ -175,15 +185,15 @@ impl App {
         self.usage = update.usage;
         self.limits = update.limits;
         self.notice = update.notice;
-        self.saved_day = update.saved_on.map(|taken| {
-            let taken = ZonedDateTime::new(taken, TimeZone::system());
-            format::day(&taken, &ZonedDateTime::now())
-        });
+        self.saved_day = update.saved_on.map(format::local_day);
+        self.comparison = update.comparison;
         if Arc::ptr_eq(&self.tree, &update.tree) {
+            self.highlight_changes();
             self.status = Status::Scan(update.progress);
             return;
         }
         self.tree = update.tree;
+        self.highlight_changes();
         let focus = self.tree.nearest(&self.place);
         let selected = self
             .selection
@@ -198,6 +208,29 @@ impl App {
         self.map.replace(&self.tree, focus, selected);
         self.panel.list(&self.tree, focus);
         self.count_kinds();
+    }
+
+    fn changes(&self) -> Option<&Changes> {
+        match &self.comparison {
+            Comparison::Found(changes) => Some(changes),
+            Comparison::Pending | Comparison::Missing => None,
+        }
+    }
+
+    fn highlight_changes(&mut self) {
+        self.highlight = match self.panel.tab() {
+            Tab::Largest => None,
+            Tab::Changed => self.changes().map(|changes| changes.highlight(&self.tree)),
+        };
+    }
+
+    fn switch_to(&mut self, tab: Tab, now: f64) {
+        self.panel.switch_to(tab);
+        self.highlight_changes();
+        let root = self.tree.root();
+        if tab == Tab::Changed && self.map.focus() != root {
+            self.open(root, now);
+        }
     }
 
     fn open(&mut self, node: NodeId, now: f64) {
@@ -226,6 +259,9 @@ impl App {
                 }
             }
             Request::Select(node) => self.select(node),
+            Request::Reveal(node) if node == self.map.focus() || node == self.tree.root() => {
+                self.open(node, now);
+            }
             Request::Reveal(node) => {
                 if let Some(parent) = self.tree.node(node).parent
                     && !self.map.is_noticeable(node)
@@ -241,6 +277,10 @@ impl App {
         if let Some(node) = self.tree.find(path) {
             self.open(node, now);
         }
+    }
+
+    pub fn show_changed(&mut self, now: f64) {
+        self.switch_to(Tab::Changed, now);
     }
 
     pub fn reveal(&mut self, path: &str) {
@@ -306,10 +346,18 @@ impl App {
         let path = inside.with_max_y(inside.top() + path_bar::HEIGHT);
         let stage = inside.with_min_y(path.bottom());
         let from_path = path_bar::show(ui, &self.tree, self.map.focus(), path).map(Request::Open);
-        let from_map = self.map.show(ui, &self.tree, &self.stripes, stage);
+        let from_map = self.map.show(
+            ui,
+            &self.tree,
+            &self.stripes,
+            self.highlight.as_ref(),
+            stage,
+        );
         let selected = self.map.selected();
         let view = View {
             tree: &self.tree,
+            comparison: &self.comparison,
+            is_limited: self.limits.is_some(),
             open: self.map.focus(),
             selected,
             selected_is_drawn: selected.is_some_and(|node| self.map.is_drawn(node)),
@@ -320,7 +368,12 @@ impl App {
             is_narrow,
         };
         let reaction = self.panel.show(ui, &view, panel);
-        self.map.mark(ui, &self.tree, stage, &reaction);
+        self.map
+            .mark(ui, &self.tree, self.changes(), stage, &reaction);
+        if let Some(tab) = reaction.tab {
+            self.switch_to(tab, now);
+            ui.ctx().request_repaint();
+        }
         if let Some(request) = from_path.or(from_map).or(reaction.request) {
             self.fulfil(request, now);
             ui.ctx().request_repaint();

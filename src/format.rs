@@ -1,4 +1,4 @@
-use jiff::ZonedDateTime;
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 
 const GIGABYTE: f64 = 1e9;
 const MEGABYTE: f64 = 1e6;
@@ -30,7 +30,12 @@ pub fn whole_gigabytes(bytes: u64) -> String {
     format!("{:.0} GB", bytes as f64 / GIGABYTE)
 }
 
-pub fn day(date: &ZonedDateTime, today: &ZonedDateTime) -> String {
+pub fn local_day(time: Timestamp) -> String {
+    let date = ZonedDateTime::new(time, TimeZone::system());
+    day(&date, &ZonedDateTime::now())
+}
+
+fn day(date: &ZonedDateTime, today: &ZonedDateTime) -> String {
     let pattern = if date.year() == today.year() {
         "%-d %b"
     } else {
@@ -41,8 +46,6 @@ pub fn day(date: &ZonedDateTime, today: &ZonedDateTime) -> String {
 
 #[cfg(test)]
 mod tests {
-    use jiff::{Timestamp, tz::TimeZone};
-
     use super::*;
 
     #[test]

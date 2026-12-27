@@ -36,6 +36,7 @@ use self::{
     store::{Saved, Unusable},
 };
 use crate::{
+    changes::{Changes, Comparison},
     kinds,
     tree::{Items, Kind, ROOT_ITEM, Tree},
 };
@@ -66,6 +67,7 @@ pub struct Update {
     pub progress: Progress,
     pub limits: Option<Limits>,
     pub notice: Option<String>,
+    pub comparison: Comparison,
 }
 
 pub struct Scan {
@@ -95,7 +97,7 @@ impl Scan {
             kinds: kinds::known_folders(&home()),
             mounts: host::mounts().unwrap_or_default(),
             store,
-            started: Timestamp::now(),
+            started: to_the_second(Timestamp::now()),
             shown: None,
             unusable: None,
         };
@@ -134,6 +136,10 @@ fn stop_scanner(scanner: &Mutex<Option<Child>>) {
 
 pub fn home() -> PathBuf {
     env::home_dir().unwrap_or_else(|| "/".into())
+}
+
+fn to_the_second(time: Timestamp) -> Timestamp {
+    Timestamp::from_second(time.as_second()).unwrap_or(time)
 }
 
 struct Worker {
@@ -185,7 +191,7 @@ impl Received {
 impl Worker {
     fn run(mut self, command: Command) {
         self.send_partial(&Items::default(), None, None);
-        match self.store.load() {
+        match self.store.load(self.started) {
             Ok(Some(Saved {
                 tree,
                 taken,
@@ -217,6 +223,7 @@ impl Worker {
             progress: Progress::Scanning { share },
             limits: shown.limits.clone(),
             notice,
+            comparison: Comparison::Pending,
         }
     }
 
@@ -231,18 +238,28 @@ impl Worker {
                 .unusable
                 .as_ref()
                 .map(|unusable| format!("{unusable} This scan will replace it.")),
+            comparison: Comparison::Pending,
         });
     }
 
     fn finish(&self, items: &Items, usage: Usage, limits: Option<Limits>) {
         let tree = self.tree(items);
         let notice = match self.store.save(&tree, self.started, limits.as_ref()) {
-            Ok(()) => self
-                .unusable
-                .as_ref()
-                .map(|unusable| format!("{unusable} This scan replaced it.")),
             Err(error) => Some(format!("This scan couldn't be saved: {error}.")),
+            Ok(()) => match (&self.unusable, self.store.remove_outdated(self.started)) {
+                (Some(unusable), _) => Some(format!("{unusable} This scan replaced it.")),
+                (None, Err(error)) => {
+                    Some(format!("Old saved scans couldn't be removed: {error}."))
+                }
+                (None, Ok(())) => None,
+            },
         };
+        let comparison = self
+            .store
+            .load_comparable(self.started, limits.is_some())
+            .map_or(Comparison::Missing, |saved| {
+                Comparison::Found(Changes::between(&saved.tree, &tree, saved.taken))
+            });
         self.send(Update {
             tree: Arc::new(tree),
             saved_on: None,
@@ -250,6 +267,7 @@ impl Worker {
             progress: Progress::Finished,
             limits,
             notice,
+            comparison,
         });
     }
 
