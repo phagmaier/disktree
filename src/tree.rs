@@ -359,6 +359,16 @@ impl Tree {
         (tree, sources)
     }
 
+    pub fn mark_reclaimable(&mut self, marks: impl Iterator<Item = (NodeId, Option<Reclaim>)>) {
+        for (marked, reclaim) in marks {
+            let mut unvisited = vec![marked];
+            while let Some(node) = unvisited.pop() {
+                self.nodes[node.index()].reclaim = reclaim;
+                unvisited.extend(self.node(node).children());
+            }
+        }
+    }
+
     fn spread_reclaim(&mut self) {
         for index in 0..self.nodes.len() {
             let outer = self.nodes[index].parent.map(|parent| self.node(parent));

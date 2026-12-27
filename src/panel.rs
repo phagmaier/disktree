@@ -72,6 +72,7 @@ pub struct View<'a> {
     pub nix: &'a Nix,
     pub kept_generations: usize,
     pub list: &'a CleanupList,
+    pub collects: bool,
     pub home: &'a Home,
     pub is_limited: bool,
     pub is_scanning: bool,
@@ -91,6 +92,7 @@ pub struct Reaction {
     pub tab: Option<Tab>,
     pub kept_generations: Option<usize>,
     pub list_change: Option<ListChange>,
+    pub collects: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -132,6 +134,7 @@ struct Action {
 enum ActionResult {
     Tab(Tab),
     List(ListChange),
+    Collect(bool),
 }
 
 enum Caption {
@@ -274,7 +277,7 @@ impl Panel {
         let height = LIST_PADDING * 2.0 + bottom;
         let (space, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let content = space.shrink2(vec2(SIDE, LIST_PADDING));
-        let painter = ui.painter();
+        let painter = &ui.painter().clone();
         let write = |style: TextStyle, top: f32, line_height, galley, color| {
             let baseline = style.baseline_in_line(content.top() + top, line_height);
             text::draw(painter, content.left(), baseline, galley, color);
@@ -299,6 +302,11 @@ impl Panel {
         }
 
         let mut reaction = Reaction::default();
+        if let Some(choice) = choice {
+            let area = content.with_min_y(content.top() + choice_top);
+            reaction.kept_generations =
+                choice.show(ui, area.with_max_y(area.top() + choice.height()));
+        }
         let weights = parts.iter().flat_map(|(_, _, rows, ..)| rows);
         let most = weights.map(|row| row.weight).max().unwrap_or(1).max(1);
         for (heading, rows_top, rows, footer, action) in parts {
@@ -336,13 +344,9 @@ impl Panel {
                 match action.result {
                     ActionResult::Tab(tab) => reaction.tab = Some(tab),
                     ActionResult::List(change) => reaction.list_change = Some(change),
+                    ActionResult::Collect(collects) => reaction.collects = Some(collects),
                 }
             }
-        }
-        if let Some(choice) = choice {
-            let area = content.with_min_y(content.top() + choice_top);
-            reaction.kept_generations =
-                choice.show(ui, area.with_max_y(area.top() + choice.height()));
         }
         reaction
     }
@@ -603,15 +607,36 @@ fn nix_generations(view: &View) -> Listing {
             .map(|share| (share.describe(), format::size(store.share(share))))
             .into(),
         choice: (!generations.is_empty()).then(|| Choice::between(store, kept)),
-        parts: vec![Part {
-            rows: generations.iter().enumerate().map(row).collect(),
-            footer: Some(
-                "Sizes are what each generation holds alone. \
+        parts: vec![
+            Part {
+                action: store
+                    .has_removable(kept)
+                    .then(|| collect_action(view.collects)),
+                ..Part::default()
+            },
+            Part {
+                rows: generations.iter().enumerate().map(row).collect(),
+                footer: Some(
+                    "Sizes are what each generation holds alone. \
                  Removing several can free more, because they share packages."
-                    .to_owned(),
-            ),
-            ..Part::default()
-        }],
+                        .to_owned(),
+                ),
+                ..Part::default()
+            },
+        ],
+    }
+}
+
+fn collect_action(is_listed: bool) -> Action {
+    let label = if is_listed {
+        "Remove from cleanup list"
+    } else {
+        "Add to cleanup list"
+    };
+    Action {
+        id: Id::unique("list old packages"),
+        label: label.to_owned(),
+        result: ActionResult::Collect(!is_listed),
     }
 }
 

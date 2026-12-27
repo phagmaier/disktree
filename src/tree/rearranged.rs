@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::{Contents, Items, NO_PARENT, NodeId, ROOT_ITEM, Tree, starts_with_step};
 use crate::reclaim::Reclaim;
 
@@ -34,8 +36,7 @@ impl Tree {
         let files = format!("{trash}/files");
         let (moved, mut folder, missing) = {
             let contents = Contents::new(&items);
-            let at = |path: &str| contents.at(path).first().copied();
-            let moved: Vec<_> = moves.iter().map(|moved| at(&moved.from)).collect();
+            let moved = items_at(&contents, moves);
             let mut steps = files.split('/').filter(|step| !step.is_empty()).peekable();
             let mut reached = ROOT_ITEM;
             while let Some(step) = steps.peek() {
@@ -105,6 +106,24 @@ impl Tree {
         }
         (items, nodes)
     }
+}
+
+fn items_at(contents: &Contents, moves: &[Move]) -> Vec<Option<u32>> {
+    let mut folders = HashMap::new();
+    let find = |moved: &Move| {
+        let (folder, name) = moved.from.rsplit_once('/')?;
+        let inside = folders.entry(folder.to_owned()).or_insert_with(|| {
+            let mut inside = HashMap::new();
+            for folder in contents.at(folder) {
+                for &item in contents.inside(folder) {
+                    inside.entry(contents.name(item)).or_insert(item);
+                }
+            }
+            inside
+        });
+        inside.get(name).copied()
+    };
+    moves.iter().map(find).collect()
 }
 
 #[cfg(test)]

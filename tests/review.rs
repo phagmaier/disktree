@@ -1,9 +1,10 @@
 use std::{
-    fs,
+    collections::HashSet,
+    fs, io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -13,7 +14,7 @@ use disktree::{
     changes::Comparison,
     cleanup::Home,
     motion::Motion,
-    nix::Nix,
+    nix::{Installed, InstalledGeneration, Machine, Measured, Nix, Packages},
     reclaim,
     scan::{Progress, Scan, Store, Update, Usage},
     tree::{Contents, Items, ROOT_ITEM, Tree},
@@ -22,6 +23,7 @@ use eframe::egui::{
     CentralPanel, Color32, Context, Event, Frame, Id, Key, Modifiers, PointerButton, Pos2,
     RawInput, Rect, Shape, epaint::ClippedShape, pos2,
 };
+use jiff::Timestamp;
 use tempfile::TempDir;
 
 const FRAME: f64 = 0.05;
@@ -82,7 +84,32 @@ impl Session {
         session
     }
 
-    fn found(&self, files: &[(&str, u64)], progress: Progress) -> Update {
+    fn with_store(machine: &Arc<FakeMachine>) -> Self {
+        let files = [("notes", 1_000_000_000)];
+        let mut session = Self::scanning(&files);
+        session.app = session.app.managing(machine.clone());
+        let packages = machine.packages_on_disk().unwrap();
+        let packages = packages.iter().map(|name| {
+            let gigabytes = if name == "library" { 4 } else { 1 };
+            (format!("/nix/store/{name}/file"), gigabytes * 1_000_000_000)
+        });
+        let packages: Vec<_> = packages.collect();
+        let packages = packages.iter().map(|(path, bytes)| (path.as_str(), *bytes));
+        let files: Vec<_> = files.into_iter().chain(packages).collect();
+        let mut items = session.items(&files);
+        let measured = Measured::of(&mut items, machine.installed().unwrap());
+        let tree = Tree::new(&items, &[]);
+        session.app.show_update(Update {
+            nix: Nix::Found(measured.on(&tree)),
+            tree: Arc::new(tree),
+            ..session.found(&files, Progress::Finished)
+        });
+        session.app.show_nix(session.time);
+        session.wait(0.1);
+        session
+    }
+
+    fn items(&self, files: &[(&str, u64)]) -> Items {
         let mut items = Items::default();
         let mut folders = vec![(PathBuf::from("/"), ROOT_ITEM)];
         for (path, bytes) in files {
@@ -102,6 +129,11 @@ impl Session {
             let name = path.file_name().unwrap().to_str().unwrap();
             items.add(parent, name, *bytes);
         }
+        items
+    }
+
+    fn found(&self, files: &[(&str, u64)], progress: Progress) -> Update {
+        let items = self.items(files);
         let contents = Contents::new(&items);
         let reclaimable = reclaim::find(&contents, &self.home);
         Update {
@@ -231,11 +263,18 @@ impl Session {
         assert!(self.app.cleanup_paths().contains(&path));
     }
 
+    fn list_file_and_return(&mut self, path: &str) {
+        self.press(Key::Escape);
+        self.send(vec![]);
+        self.list(path);
+        self.review();
+    }
+
     fn review(&mut self) {
         self.click("Review cleanup");
         assert!(self.app.is_reviewing());
         self.wait_until("the check never ends", |session| {
-            !session.shows("Checking these items")
+            !session.shows("Checking these items") && !session.shows("Checking what Nix")
         });
     }
 
@@ -574,4 +613,353 @@ fn keeping_space_pressed_on_the_map_changes_the_list_once() {
         session.key(Key::Space, true);
         assert_eq!(session.app.cleanup_paths(), std::slice::from_ref(&path));
     }
+}
+
+struct FakeMachine(Mutex<FakeStore>);
+
+struct FakeStore {
+    generations: Vec<u32>,
+    packages: Vec<String>,
+    booted: u32,
+    refused: Option<&'static str>,
+    held: Vec<&'static str>,
+    is_unreadable: bool,
+    is_stopped: bool,
+    is_slow: bool,
+    breaks_after_deleting: bool,
+    commands: Vec<Vec<String>>,
+}
+
+impl FakeMachine {
+    fn with_generations(count: u32) -> Arc<Self> {
+        let systems = (1..=count).map(|number| format!("s{number}"));
+        let others = ["library", "unused"].map(str::to_owned);
+        Arc::new(Self(Mutex::new(FakeStore {
+            generations: (1..=count).collect(),
+            packages: systems.chain(others).collect(),
+            booted: count,
+            refused: None,
+            held: Vec::new(),
+            is_unreadable: false,
+            is_stopped: false,
+            is_slow: false,
+            breaks_after_deleting: false,
+            commands: Vec::new(),
+        })))
+    }
+
+    fn refuse(&self, program: Option<&'static str>) {
+        self.0.lock().unwrap().refused = program;
+    }
+
+    fn commands(&self) -> Vec<String> {
+        let store = self.0.lock().unwrap();
+        store.commands.iter().map(|words| words.join(" ")).collect()
+    }
+}
+
+impl Machine for FakeMachine {
+    fn installed(&self) -> Result<Installed, String> {
+        let store = self.0.lock().unwrap();
+        if store.is_unreadable {
+            return Err("Nix is busy.".into());
+        }
+        let library = store.packages.iter().position(|name| name == "library");
+        let keeps = |name: &String| match name.as_str() {
+            "s1" | "s2" => library.map(|library| library as u32).into_iter().collect(),
+            _ => Vec::new(),
+        };
+        let newest = *store.generations.last().unwrap();
+        let generation = |&number: &u32| InstalledGeneration {
+            number,
+            created: Timestamp::from_second(i64::from(number) * 86_400).unwrap(),
+            system: format!("s{number}"),
+        };
+        Ok(Installed {
+            packages: Packages {
+                keeps: store.packages.iter().map(keeps).collect(),
+                names: store.packages.clone(),
+            },
+            generations: store.generations.iter().map(generation).collect(),
+            current: Some(newest),
+            running: Some(format!("s{newest}")),
+            booted: Some(format!("s{}", store.booted)),
+            roots: store.held.iter().map(|&name| name.to_owned()).collect(),
+        })
+    }
+
+    fn packages_on_disk(&self) -> io::Result<HashSet<String>> {
+        Ok(self.0.lock().unwrap().packages.iter().cloned().collect())
+    }
+
+    fn run(&self, command: Command) -> Result<(), String> {
+        while self.0.lock().unwrap().is_slow {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let mut store = self.0.lock().unwrap();
+        let words = [command.get_program()]
+            .into_iter()
+            .chain(command.get_args());
+        let words: Vec<_> = words
+            .map(|word| word.to_str().unwrap().to_owned())
+            .collect();
+        store.commands.push(words.clone());
+        if store
+            .refused
+            .is_some_and(|program| words[0].ends_with(program))
+        {
+            return Err("The password prompt was cancelled or refused.".into());
+        }
+        if words[0].ends_with("run0") {
+            store.is_unreadable = store.breaks_after_deleting;
+            store
+                .generations
+                .retain(|number| !words.contains(&number.to_string()));
+        } else {
+            let generations = store.generations.clone();
+            let is_kept = |system: &str| {
+                let number = system
+                    .strip_prefix('s')
+                    .and_then(|number| number.parse().ok());
+                number.is_some_and(|number| generations.contains(&number))
+            };
+            let has_library = is_kept("s1") || is_kept("s2");
+            let held = store.held.clone();
+            store.packages.retain(|name| {
+                is_kept(name) || held.contains(&name.as_str()) || name == "library" && has_library
+            });
+        }
+        Ok(())
+    }
+
+    fn stop(&self) {
+        self.0.lock().unwrap().is_stopped = true;
+    }
+}
+
+const REMOVE_FIRST_TWO: &str = "/run/current-system/sw/bin/run0 --reset-timestamp --chdir=/ \
+     /run/current-system/sw/bin/nix-env --profile /nix/var/nix/profiles/system \
+     --delete-generations 2 1";
+const COLLECT: &str = "/run/current-system/sw/bin/nix-store --gc";
+
+#[test]
+fn old_generations_go_from_the_nix_tab_through_the_review() {
+    let machine = FakeMachine::with_generations(7);
+    let mut session = Session::with_store(&machine);
+    assert!(session.shows("Keep the newest 5, free 7.0 GB"));
+    session.click("Add to cleanup list");
+    assert!(session.shows("Remove from cleanup list"));
+    session.review();
+    for expected in [
+        "Remove old Nix packages",
+        "7.0 GB",
+        "asks for your password",
+        "2 generations, with the size each holds alone",
+        "Generation 2",
+        "Generation 1",
+        "4 packages that nothing else uses",
+        "/nix/store/library",
+        "/nix/store/unused",
+    ] {
+        assert!(session.shows(expected), "{expected}: {:?}", session.texts());
+    }
+    assert!(!session.shows("Generation 3"));
+
+    let button = "Hold to permanently remove 2 generations";
+    session.hold(button, 1.3);
+    session.press(Key::Enter);
+    session.click(button);
+    session.wait(1.0);
+    assert!(!session.app.is_cleaning());
+    assert!(machine.commands().is_empty());
+
+    session.act(button);
+    assert_eq!(machine.commands(), [REMOVE_FIRST_TWO, COLLECT]);
+    assert!(session.shows("Removed 2 generations and 4 packages."));
+    assert!(!session.shows("Remove old Nix packages"));
+    session.press(Key::Escape);
+    session.send(vec![]);
+    assert!(session.shows("Cleanup list is empty"));
+    assert!(session.shows("In the Nix store, with 5 system generations"));
+    assert!(session.shows("Keep the newest 5, free 0 MB"));
+    assert!(!session.shows("Add to cleanup list"));
+    assert!(!session.shows("library"));
+}
+
+#[test]
+fn a_cancelled_password_prompt_changes_nothing_and_can_be_tried_again() {
+    let machine = FakeMachine::with_generations(7);
+    let mut session = Session::with_store(&machine);
+    session.click("Add to cleanup list");
+    session.review();
+    machine.refuse(Some("run0"));
+    session.act("Hold to permanently remove 2 generations");
+    assert_eq!(machine.commands(), [REMOVE_FIRST_TWO]);
+    assert!(session.shows("Nothing was removed."));
+    assert!(session.shows("The password prompt was cancelled or refused."));
+    assert!(session.shows("4 packages that nothing else uses"));
+
+    machine.refuse(Some("nix-store"));
+    session.act("Hold to permanently remove 2 generations");
+    assert!(session.shows("Removed 2 generations."));
+    machine.refuse(None);
+    session.act("Hold to permanently remove 4 packages");
+    assert!(session.shows("Removed 4 packages."));
+    assert_eq!(
+        machine.commands()[1..],
+        [REMOVE_FIRST_TWO, COLLECT, COLLECT]
+    );
+}
+
+#[test]
+fn nothing_is_removed_when_a_reviewed_generation_became_protected() {
+    let machine = FakeMachine::with_generations(7);
+    let mut session = Session::with_store(&machine);
+    session.click("Add to cleanup list");
+    session.review();
+    machine.0.lock().unwrap().booted = 2;
+    session.act("Hold to permanently remove 2 generations");
+    assert!(machine.commands().is_empty());
+    assert!(session.shows("The system generations changed after you reviewed them."));
+    assert!(session.shows("Hold to permanently remove 1 generation"));
+    assert!(!session.shows("Generation 2"));
+}
+
+#[test]
+fn unused_packages_can_go_while_every_generation_stays() {
+    let machine = FakeMachine::with_generations(3);
+    let mut session = Session::with_store(&machine);
+    assert!(session.shows("Keep the newest 3, free 1.0 GB"));
+    session.click("Add to cleanup list");
+    session.review();
+    assert!(!session.shows("password"));
+    session.act("Hold to permanently remove 1 package");
+    assert_eq!(machine.commands(), [COLLECT]);
+    assert_eq!(machine.0.lock().unwrap().generations, [1, 2, 3]);
+}
+
+#[test]
+fn the_review_counts_what_changed_in_the_store_since_the_scan() {
+    let machine = FakeMachine::with_generations(3);
+    let mut session = Session::with_store(&machine);
+    session.click("Add to cleanup list");
+    {
+        let mut store = machine.0.lock().unwrap();
+        store.packages.retain(|name| name != "unused");
+        store.packages.extend(["fresh".into(), "newer".into()]);
+        store.held = vec!["newer"];
+    }
+    session.review();
+    assert!(!session.shows("/nix/store/unused"));
+    assert!(session.shows("/nix/store/fresh"));
+    assert!(session.shows("Not measured"));
+    assert!(session.shows("At least 0 MB"));
+
+    session.list_file_and_return("notes");
+    machine.0.lock().unwrap().held.clear();
+    session.act("Hold to move 1 item to trash");
+    session.wait_until("the check never ends", |session| {
+        session.shows("Hold to permanently remove 2 packages")
+            && !session.shows("Checking what Nix")
+    });
+    assert!(session.shows("/nix/store/newer"));
+    assert!(machine.commands().is_empty());
+}
+
+#[test]
+fn unreadable_records_stop_the_removal_and_keep_the_figures() {
+    let machine = FakeMachine::with_generations(7);
+    let mut session = Session::with_store(&machine);
+    session.click("Add to cleanup list");
+    session.review();
+    machine.0.lock().unwrap().is_unreadable = true;
+    session.act("Hold to permanently remove 2 generations");
+    assert!(machine.commands().is_empty());
+    assert!(session.shows("Nothing was removed."));
+    assert!(session.shows("Nix is busy."));
+    assert!(!session.shows("Hold to permanently remove"));
+    session.press(Key::Escape);
+    session.send(vec![]);
+    assert!(session.shows("Keep the newest 5, free 7.0 GB"));
+}
+
+#[test]
+fn what_a_program_started_using_is_kept_and_no_longer_offered() {
+    let machine = FakeMachine::with_generations(3);
+    let mut session = Session::with_store(&machine);
+    machine.0.lock().unwrap().held = vec!["s1"];
+    assert!(session.shows("Safe to reclaim"));
+    session.click("Add to cleanup list");
+    session.review();
+    session.act("Hold to permanently remove 1 package");
+    session.press(Key::Escape);
+    session.send(vec![]);
+    assert!(!session.shows("Safe to reclaim"));
+}
+
+#[test]
+fn closing_the_window_stops_the_machine() {
+    let machine = FakeMachine::with_generations(3);
+    let session = Session::with_store(&machine);
+    assert!(!machine.0.lock().unwrap().is_stopped);
+    drop(session);
+    assert!(machine.0.lock().unwrap().is_stopped);
+}
+
+#[test]
+fn a_running_removal_cannot_be_started_again_or_left() {
+    let machine = FakeMachine::with_generations(7);
+    let mut session = Session::with_store(&machine);
+    session.click("Add to cleanup list");
+    session.review();
+    machine.0.lock().unwrap().is_slow = true;
+    let button = "Hold to permanently remove 2 generations";
+    session.hold(button, 1.6);
+    assert!(session.app.is_cleaning());
+    session.hold(button, 3.0);
+    session.click("Back to map");
+    session.press(Key::Escape);
+    assert!(session.app.is_cleaning() && session.app.is_reviewing());
+    machine.0.lock().unwrap().is_slow = false;
+    session.wait_until("the action never ends", |session| {
+        !session.app.is_cleaning()
+    });
+    session.wait(2.0);
+    assert_eq!(machine.commands(), [REMOVE_FIRST_TWO, COLLECT]);
+}
+
+#[test]
+fn removed_generations_are_reported_even_when_everything_after_fails() {
+    let machine = FakeMachine::with_generations(7);
+    let mut session = Session::with_store(&machine);
+    session.click("Add to cleanup list");
+    session.review();
+    machine.0.lock().unwrap().breaks_after_deleting = true;
+    machine.refuse(Some("nix-store"));
+    session.act("Hold to permanently remove 2 generations");
+    assert!(session.shows("Removed 2 generations."));
+    session.press(Key::Escape);
+    session.send(vec![]);
+    assert!(session.shows("Nix is busy."));
+    assert!(!session.shows("Generation 2"));
+}
+
+#[test]
+fn leftover_files_of_the_store_can_be_collected_alone() {
+    let machine = FakeMachine::with_generations(3);
+    machine
+        .0
+        .lock()
+        .unwrap()
+        .packages
+        .retain(|name| name != "unused");
+    machine.0.lock().unwrap().packages.push(".links".into());
+    let mut session = Session::with_store(&machine);
+    session.click("Add to cleanup list");
+    session.review();
+    session.act("Hold to permanently remove leftover files");
+    assert_eq!(machine.commands(), [COLLECT]);
+    session.press(Key::Escape);
+    session.send(vec![]);
+    assert!(session.shows("Keep the newest 3, free 0 MB"));
 }

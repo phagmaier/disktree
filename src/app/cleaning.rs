@@ -5,14 +5,16 @@ use eframe::egui::{Context, Rect, Ui};
 use super::App;
 use crate::{
     cleaner::{
-        self, Action, Answer, Chosen, History, Notice, Outcome, Survey, Task, Wanted, items_counted,
+        self, Action, Answer, Chosen, Collection, History, Notice, Outcome, Survey, Task, Wanted,
+        counted, items_counted,
     },
     cleanup::Home,
     cleanup_list::CleanupList,
     format,
+    nix::{Machine, Nix, Plan, Store},
     panel::ListChange,
     reclaim::{Group, Reclaim},
-    review::{Choice, Item, Review, TrashContents, View},
+    review::{Choice, Item, OldPackages, Review, TrashContents, View},
 };
 
 const OWN_FILES: &str = "Your own files. Not recreated automatically.";
@@ -20,17 +22,30 @@ const OWN_FILES: &str = "Your own files. Not recreated automatically.";
 #[derive(Default)]
 pub struct Cleaning {
     actor: Option<Arc<Home>>,
+    machine: Option<Arc<dyn Machine>>,
     pub list: CleanupList,
+    pub collects: bool,
     pub history: History,
     notice: Notice,
     page: Option<Page>,
     running: Option<Task<Outcome>>,
 }
 
+impl Drop for Cleaning {
+    fn drop(&mut self) {
+        if let Some(machine) = &self.machine {
+            machine.stop();
+        }
+    }
+}
+
 struct Page {
     review: Review,
     survey: Option<Survey>,
     looking: Option<Task<Survey>>,
+    plan: Result<Plan, String>,
+    planning: Option<Task<Result<Plan, String>>>,
+    is_plan_outdated: bool,
     is_outdated: bool,
 }
 
@@ -57,6 +72,11 @@ impl App {
         self
     }
 
+    pub fn managing(mut self, machine: Arc<dyn Machine>) -> Self {
+        self.cleaning.machine = Some(machine);
+        self
+    }
+
     pub fn is_reviewing(&self) -> bool {
         self.cleaning.page.is_some()
     }
@@ -72,13 +92,49 @@ impl App {
 
     pub(super) fn header_button(&self) -> HeaderButton {
         let trash = self.reclaimable.group_bytes(Group::Trash);
-        if !self.cleaning.list.is_empty() {
-            HeaderButton::Cleanup(self.cleaning.list.total(&self.shown.tree))
+        let store = self.listed_store();
+        if store.is_some() || !self.cleaning.list.is_empty() {
+            let old_packages = store.map_or(0, |store| store.freed(self.kept_generations));
+            HeaderButton::Cleanup(self.cleaning.list.total(&self.shown.tree) + old_packages)
         } else if trash > 0 || !self.cleaning.history.undoable.is_empty() {
             HeaderButton::Trash(trash)
         } else {
             HeaderButton::Nothing
         }
+    }
+
+    fn listed_store(&self) -> Option<&Store> {
+        match &self.shown.nix {
+            Nix::Found(store) if self.cleaning.collects => {
+                Some(store).filter(|store| store.has_removable(self.kept_generations))
+            }
+            _ => None,
+        }
+    }
+
+    fn shown_plan(&self) -> Result<Plan, String> {
+        if let Nix::Unknown(reason) = &self.shown.nix {
+            return Err(reason.clone());
+        }
+        let kept = self.kept_generations;
+        let plan = self
+            .listed_store()
+            .map(|store| store.plan(&self.shown.tree, kept));
+        Ok(plan.unwrap_or_default())
+    }
+
+    fn check_plan(&self, ctx: &Context) -> Option<Task<Result<Plan, String>>> {
+        self.listed_store()?;
+        let machine = self.cleaning.machine.clone()?;
+        let ctx = ctx.clone();
+        let notify = move || ctx.request_repaint();
+        let findings = self.shown.clone();
+        Some(cleaner::plan(
+            machine,
+            findings,
+            self.kept_generations,
+            notify,
+        ))
     }
 
     pub(super) fn change_list(&mut self, change: ListChange) {
@@ -100,6 +156,9 @@ impl App {
             review: Review::default(),
             survey: None,
             looking: self.look(ctx),
+            plan: self.shown_plan(),
+            planning: self.check_plan(ctx),
+            is_plan_outdated: false,
             is_outdated: false,
         });
     }
@@ -111,14 +170,27 @@ impl App {
     }
 
     pub(super) fn refresh_review(&mut self, ctx: &Context) {
+        if let Some(page) = &self.cleaning.page
+            && page.is_plan_outdated
+        {
+            let (plan, planning) = (self.shown_plan(), self.check_plan(ctx));
+            if let Some(page) = &mut self.cleaning.page {
+                page.plan = plan;
+                page.planning = planning;
+                page.is_plan_outdated = false;
+            }
+        }
         let is_outdated = |page: &Page| page.is_outdated;
         if !self.is_scanned() || !self.cleaning.page.as_ref().is_some_and(is_outdated) {
             return;
         }
         let looking = self.look(ctx);
+        let (plan, planning) = (self.shown_plan(), self.check_plan(ctx));
         if let Some(page) = &mut self.cleaning.page {
             page.survey = None;
             page.looking = looking;
+            page.plan = plan;
+            page.planning = planning;
             page.is_outdated = false;
         }
     }
@@ -162,6 +234,21 @@ impl App {
                 }
             }
         }
+        if let Some(page) = &mut self.cleaning.page
+            && let Some(planning) = &page.planning
+        {
+            match planning.answer() {
+                Answer::Pending => {}
+                Answer::Ready(plan) => {
+                    page.plan = plan;
+                    page.planning = None;
+                }
+                Answer::Lost => {
+                    page.plan = Err("Checking what Nix still uses failed.".to_owned());
+                    page.planning = None;
+                }
+            }
+        }
         match self.cleaning.running.as_ref().map(Task::answer) {
             None | Some(Answer::Pending) => {}
             Some(Answer::Ready(outcome)) => self.finish(outcome),
@@ -181,8 +268,16 @@ impl App {
         for path in &outcome.trashed {
             self.cleaning.list.remove_path(path);
         }
+        if let Some(Collection::Finished) = outcome.collection {
+            self.cleaning.collects = false;
+        }
         if let Some(page) = &mut self.cleaning.page {
             page.survey = Some(outcome.survey);
+            match outcome.collection {
+                Some(Collection::Stopped(plan)) => page.plan = plan,
+                Some(Collection::Finished) => {}
+                None => page.is_plan_outdated = true,
+            }
         }
         self.usage = outcome.usage;
         self.shown = outcome.findings;
@@ -211,7 +306,24 @@ impl App {
         } else {
             None
         };
+        let old_packages = self.cleaning.collects.then(|| OldPackages {
+            plan: page.plan.as_ref().map_err(String::as_str),
+            waiting: if self.cleaning.machine.is_none() {
+                Some("This window can't remove anything from the Nix store.")
+            } else if !self.is_scanned() {
+                Some("Ready when this scan finishes.")
+            } else {
+                let is_checking = page.planning.is_some();
+                is_checking
+                    .then_some("Checking what Nix still uses before anything can be removed.")
+            },
+        });
+        let can_collect = !is_busy
+            && old_packages
+                .as_ref()
+                .is_some_and(|packages| packages.waiting.is_none());
         let view = View {
+            old_packages,
             total: format::size(self.cleaning.list.total(&self.shown.tree)),
             items: &items,
             movable,
@@ -248,9 +360,31 @@ impl App {
                     self.start(Action::Empty(trash.clone()), text, ui.ctx());
                 }
             }
+            Some(Choice::Collect) if can_collect => {
+                if let (Some(machine), Ok(plan)) = (self.cleaning.machine.clone(), &page.plan) {
+                    self.collect(machine, plan, ui.ctx());
+                }
+            }
             _ => {}
         }
         self.cleaning.page = Some(page);
+    }
+
+    fn collect(&mut self, machine: Arc<dyn Machine>, plan: &Plan, ctx: &Context) {
+        let text = if plan.generations.is_empty() {
+            format!("Removing {}.", counted(plan.packages, "package"))
+        } else {
+            format!(
+                "Removing {}. Enter your password when asked.",
+                counted(plan.generations.len(), "generation")
+            )
+        };
+        let action = Action::Collect {
+            machine,
+            generations: plan.generations.clone(),
+            kept: self.kept_generations,
+        };
+        self.start(action, format!("{text} This can take a few minutes."), ctx);
     }
 
     fn start(&mut self, action: Action, text: String, ctx: &Context) {

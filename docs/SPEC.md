@@ -74,7 +74,9 @@ Groups things that can go without losing the user's own work. Every entry says w
 - Lists system generations with date and the space each holds alone. The running and booted ones say so instead.
 - The "keep the newest N" slider starts at 5 and shows the space freed by that exact choice, including what nothing uses, which is also given separately. It must be computed for the whole set: two removed generations can share packages that neither holds alone, so adding up the rows understates it.
 - The running, booted and newest generations, and the one before the newest, can't be removed. N is never below 2.
-- Removing generations also collects everything the store no longer uses, so the review screen counts and names both.
+- Removing generations also collects everything the store no longer uses, so the review screen counts and names both, with the 12 largest packages by path. Packages added since the scan are counted too; up to 12 more are named as not measured, and the total then says "at least".
+- The slider's choice joins the cleanup list as one entry and follows the slider. When it removes no generation, what nothing uses can still be collected.
+- The review reads Nix's records again before the button works and after every other action on the screen, and the action reads them once more. If a reviewed generation is gone or has become protected, nothing is removed.
 
 ### Cleanup
 
@@ -86,7 +88,7 @@ Accidental deletion should be close to impossible.
 4. Files move to the freedesktop trash in the user's home, with Undo until the app closes or the trash is emptied. The screen says that space is freed only when the trash is emptied.
 5. Emptying the trash and removing generations are separate actions, each marked as permanent.
 6. Items are checked when the review screen opens and again when a scan finishes while it is open, and nothing can be removed before that check and the running scan finish. An item that can't be removed stays listed with the reason and is left out of the action.
-7. After an action, the map and totals show the result without a new scan. Emptying the trash says how much more space is free, measured on the disk. An item with a folder of another account's that can't be emptied is left whole. If removal still stops partway, the screen says so and stops offering to undo that item, whose old size stays in the map and totals until the next scan.
+7. After an action, the map and totals show the result without a new scan. Emptying the trash and removing generations say how much more space is free, measured on the disk. An item with a folder of another account's that can't be emptied is left whole. If removal still stops partway, the screen says so and stops offering to undo that item, whose old size stays in the map and totals until the next scan.
 
 The map draws listed blocks hollow. The details say why something can't be listed, except in narrow windows, where only the button is missing. A block that joins a build folder or cache with folders inside it, such as `target/debug`, stands for the whole build folder or cache, and the review screen shows that path. The header button opens the review screen when something is listed, in the trash or can be undone.
 
@@ -98,7 +100,7 @@ Rules that apply whatever the interface does:
 - A failed move leaves the original in place and names the reason. There is no fallback to permanent deletion.
 - While an action runs, every way of editing the list or starting another action is disabled.
 - Store paths are only ever removed by Nix's own commands.
-- Removing generations always asks for the password through polkit. It must not use `sudo`, which is passwordless on these machines and would skip the prompt.
+- Removing generations always asks for the password through polkit; see [ADR 0005](adr/0005-remove-generations-with-run0.md). It must not use `sudo`, which is passwordless on these machines and would skip the prompt. Cancelling the prompt changes nothing. Collecting only what nothing uses needs no password.
 - Deletion never goes through the privileged scanner.
 
 ### Packaging

@@ -7,8 +7,10 @@ use eframe::egui::{
 
 use crate::{
     button::{self, Button},
-    cleaner::{Notice, items_counted},
+    cleaner::{Notice, counted, items_counted},
+    format,
     hold::HoldButton,
+    nix::Plan,
     panel::style_scroll_bar,
     text::{self, TextStyle},
     theme::{INK, LINE, MID, SURFACE},
@@ -51,11 +53,17 @@ pub struct TrashContents {
     pub largest: Vec<(String, String)>,
 }
 
+pub struct OldPackages<'a> {
+    pub plan: Result<&'a Plan, &'a str>,
+    pub waiting: Option<&'a str>,
+}
+
 pub struct View<'a> {
     pub items: &'a [Item],
     pub total: String,
     pub movable: usize,
     pub trash: Result<TrashContents, String>,
+    pub old_packages: Option<OldPackages<'a>>,
     pub notice: &'a Notice,
     pub undoable: usize,
     pub waiting: Option<&'a str>,
@@ -69,11 +77,13 @@ pub enum Choice {
     Undo,
     Trash,
     Empty,
+    Collect,
 }
 
 pub struct Review {
     trash: HoldButton,
     empty: HoldButton,
+    collect: HoldButton,
 }
 
 impl Default for Review {
@@ -81,6 +91,7 @@ impl Default for Review {
         Self {
             trash: HoldButton::new(""),
             empty: HoldButton::new(""),
+            collect: HoldButton::new(""),
         }
     }
 }
@@ -148,7 +159,7 @@ impl Review {
                 let chosen = page.section(|page| self.show_trash(page, view, trash));
                 choice = choice.or(chosen);
             }
-            Ok(_) if view.items.is_empty() => {
+            Ok(_) if view.items.is_empty() && view.old_packages.is_none() => {
                 page.y += SECTION_GAP;
                 let text = "The cleanup list and the trash are empty.";
                 page.paragraph(text, BODY, INK, LINE_HEIGHT);
@@ -158,6 +169,10 @@ impl Review {
                 page.y += SECTION_GAP;
                 page.paragraph(reason, BODY, INK, LINE_HEIGHT);
             }
+        }
+        if let Some(old_packages) = &view.old_packages {
+            let chosen = page.section(|page| self.show_old_packages(page, view, old_packages));
+            choice = choice.or(chosen);
         }
         let height = page.y + BOTTOM - start.y;
         ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -211,17 +226,80 @@ impl Review {
         for (path, amount) in trash.largest.iter().take(LISTED_IN_TRASH) {
             page.item(path, amount, "", None);
         }
-        let unlisted = trash.count - trash.largest.len().min(LISTED_IN_TRASH);
-        if unlisted > 0 {
-            page.y += ROW_PADDING;
-            let text = format!("And {unlisted} more, which are removed too");
-            page.paragraph(&text, BODY, MID, LINE_HEIGHT);
-        }
+        page.unlisted(trash.count - trash.largest.len().min(LISTED_IN_TRASH));
         let label = format!("Hold to permanently delete {}", items_counted(trash.count));
         self.empty.relabel(label);
         let is_ready = view.waiting.is_none() && !view.is_busy;
         page.hold(&mut self.empty, is_ready, view.waiting)
             .then_some(Choice::Empty)
+    }
+
+    fn show_old_packages(
+        &mut self,
+        page: &mut Page,
+        view: &View,
+        OldPackages { plan, waiting }: &OldPackages,
+    ) -> Option<Choice> {
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(reason) => {
+                page.heading("Remove old Nix packages", "");
+                page.paragraph(reason, BODY, INK, LINE_HEIGHT);
+                return None;
+            }
+        };
+        let mut amount = format::size(plan.bytes);
+        if plan.unmeasured > 0 {
+            amount = format!("At least {amount}");
+        }
+        page.heading("Remove old Nix packages", &amount);
+        if plan.is_empty() {
+            page.paragraph("There is nothing left to remove.", BODY, INK, LINE_HEIGHT);
+            return None;
+        }
+        let packages = counted(plan.packages, "package");
+        if plan.generations.is_empty() {
+            page.paragraph(
+                "Permanent. A package needed again is downloaded or built again.",
+                BODY,
+                MID,
+                LINE_HEIGHT,
+            );
+        } else {
+            page.paragraph(
+                "Permanent, and asks for your password. You can't go back to a removed \
+                 generation. The boot menu lists it until the next rebuild, but it won't start. \
+                 A package needed again is downloaded or built again.",
+                BODY,
+                MID,
+                LINE_HEIGHT,
+            );
+            let generations = counted(plan.generations.len(), "generation");
+            page.group(&format!("{generations}, with the size each holds alone"));
+            for generation in &plan.generations {
+                let name = format!("Generation {}", generation.number);
+                let day = format::local_day(generation.created);
+                page.item(&name, &format::size(generation.alone), &day, None);
+            }
+        }
+        if plan.packages > 0 {
+            page.group(&format!("{packages} that nothing else uses"));
+        }
+        for (path, bytes) in &plan.named {
+            let amount = bytes.map_or("Not measured".to_owned(), format::size);
+            page.item(path, &amount, "", None);
+        }
+        page.unlisted(plan.packages.saturating_sub(plan.named.len()));
+        let removed = match (plan.generations.len(), plan.packages) {
+            (0, 0) => "leftover files".to_owned(),
+            (0, _) => packages,
+            (count, _) => counted(count, "generation"),
+        };
+        self.collect
+            .relabel(format!("Hold to permanently remove {removed}"));
+        let is_ready = waiting.is_none() && !view.is_busy;
+        page.hold(&mut self.collect, is_ready, *waiting)
+            .then_some(Choice::Collect)
     }
 }
 
@@ -264,6 +342,19 @@ impl Page<'_> {
         let baseline = style.baseline_in_line(self.y, height);
         self.y += galley.size().y;
         text::draw(painter, self.left, baseline, galley, color);
+    }
+
+    fn group(&mut self, title: &str) {
+        self.y += HOLD_GAP;
+        self.paragraph(title, STRONG, INK, LINE_HEIGHT);
+    }
+
+    fn unlisted(&mut self, count: usize) {
+        if count > 0 {
+            self.y += ROW_PADDING;
+            let text = format!("And {count} more, which are removed too");
+            self.paragraph(&text, BODY, MID, LINE_HEIGHT);
+        }
     }
 
     fn heading(&mut self, title: &str, amount: &str) {

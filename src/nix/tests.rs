@@ -186,17 +186,21 @@ fn the_store_is_split_by_what_holds_each_package() {
 
 #[test]
 fn a_file_linked_into_several_packages_is_freed_with_the_last_of_them() {
-    let mut fixture = Fixture::new(
-        5,
-        &[
-            ("s1", 1, &["first"]),
-            ("s2", 1, &["second"]),
-            ("s5", 1, &["kept"]),
-            ("first", 10, &[]),
-            ("second", 20, &[]),
-            ("kept", 40, &[]),
-        ],
-    );
+    let new = || {
+        Fixture::new(
+            5,
+            &[
+                ("s1", 1, &["first"]),
+                ("s2", 1, &["second"]),
+                ("s5", 1, &["kept"]),
+                ("first", 10, &[]),
+                ("second", 20, &[]),
+                ("kept", 40, &[]),
+            ],
+        )
+    };
+    let installed = || new().installed;
+    let mut fixture = new();
     let [first, second, kept] = ["first", "second", "kept"].map(|name| fixture.package(name));
     let items = &mut fixture.items;
     let in_old = items.add(first, "in both old ones", 100 * MB);
@@ -204,6 +208,8 @@ fn a_file_linked_into_several_packages_is_freed_with_the_last_of_them() {
     let in_kept = items.add(first, "also kept", 1000 * MB);
     items.add_link(in_kept, second, "also kept");
     items.add_link(in_kept, kept, "also kept");
+    let twin = items.add(fixture.store, "one name", 0);
+    items.add_link(twin, fixture.store, "another name");
     let whole = items.add(fixture.store, "unlisted.patch", 5000 * MB);
     items.add_link(whole, fixture.store, "s5");
     let leftovers = items.add(fixture.store, ".links", 0);
@@ -212,6 +218,27 @@ fn a_file_linked_into_several_packages_is_freed_with_the_last_of_them() {
     let freed = |kept| store.freed(kept) / MB;
     assert_eq!([5, 4, 3].map(freed), [3, 14, 135]);
     assert_eq!(alone(&store)[3..], [(2, 21), (1, 11)]);
+    let again = store.now(&Holdings::new(installed()), &tree, |_| true);
+    assert_eq!([5, 4, 3].map(|kept| again.freed(kept) / MB), [3, 14, 135]);
+    assert_eq!(alone(&again), alone(&store));
+    assert_eq!(
+        Share::ALL.map(|share| again.share(share)),
+        Share::ALL.map(|share| store.share(share))
+    );
+    let on_disk = [
+        "s1",
+        "first",
+        "unlisted.patch",
+        "s5",
+        "another name",
+        "new",
+        LINKS,
+    ];
+    let on_disk = on_disk.map(str::to_owned).into();
+    let plan = store.plan_now(&Holdings::new(installed()), &on_disk, &tree, 3);
+    let unmeasured = plan.named.iter().filter(|(_, bytes)| bytes.is_none());
+    let unmeasured: Vec<_> = unmeasured.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(unmeasured, ["/nix/store/new"]);
     let size = |name: &str| {
         let package = tree.find(&format!("{STORE}/{name}"));
         package.map_or(0, |package| tree.node(package).bytes / MB)

@@ -10,7 +10,7 @@ use eframe::egui::{
 use self::cleaning::{Cleaning, HeaderButton};
 use crate::{
     changes::{Changes, Comparison, Highlight},
-    cleanup::{Home, TRASH},
+    cleanup::Home,
     findings::Findings,
     format,
     map::{Map, Request},
@@ -217,15 +217,9 @@ impl App {
             comparison: update.comparison,
             nix: update.nix,
         });
-        let moves = &self.cleaning.history.moves;
-        self.shown = if moves.is_empty() {
-            self.scanned.clone()
-        } else {
-            let trash = self.home.folder.join(TRASH);
-            Arc::new(self.scanned.after(moves, &trash.to_string_lossy()))
-        };
+        self.shown = self.cleaning.history.applied_to(&self.scanned, &self.home);
         self.status = Status::Scan(update.progress);
-        if is_same_tree && moves.is_empty() {
+        if is_same_tree && Arc::ptr_eq(&self.shown, &self.scanned) {
             self.highlight_listed();
         } else {
             self.show_new_tree();
@@ -444,6 +438,7 @@ impl App {
             nix: &self.shown.nix,
             kept_generations: self.kept_generations,
             list: &self.cleaning.list,
+            collects: self.cleaning.collects,
             home: &self.home,
             is_limited: self.limits.is_some(),
             is_scanning: matches!(self.status, Status::Scan(Progress::Scanning { .. })),
@@ -465,6 +460,10 @@ impl App {
         }
         if let Some(tab) = reaction.tab {
             self.switch_to(tab, now);
+            ui.ctx().request_repaint();
+        }
+        if let Some(collects) = reaction.collects {
+            self.cleaning.collects = collects;
             ui.ctx().request_repaint();
         }
         if let Some(change) = reaction.list_change {

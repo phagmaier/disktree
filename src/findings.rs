@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::{
     changes::Comparison,
-    nix::Nix,
+    nix::{Holdings, Nix},
     tree::{Move, Tree},
 };
 
@@ -13,8 +13,13 @@ pub struct Findings {
 }
 
 impl Findings {
-    pub fn after(&self, moves: &[Move], trash: &str) -> Self {
-        let (tree, renumbering) = self.tree.after(moves, trash);
+    pub fn after(
+        &self,
+        moves: &[Move],
+        trash: &str,
+        holdings: Option<&Result<Arc<Holdings>, String>>,
+    ) -> Self {
+        let (mut tree, renumbering) = self.tree.after(moves, trash);
         let comparison = match &self.comparison {
             Comparison::Pending => Comparison::Pending,
             Comparison::Missing => Comparison::Missing,
@@ -26,7 +31,15 @@ impl Findings {
             Nix::Pending => Nix::Pending,
             Nix::Absent => Nix::Absent,
             Nix::Unknown(reason) => Nix::Unknown(reason.clone()),
-            Nix::Found(store) => Nix::Found(store.renumbered(&renumbering)),
+            Nix::Found(store) => match holdings {
+                Some(Ok(holdings)) => {
+                    let store = store.now(holdings, &tree, |_| true);
+                    tree.mark_reclaimable(store.reclaimable());
+                    Nix::Found(store)
+                }
+                Some(Err(reason)) => Nix::Unknown(reason.clone()),
+                None => Nix::Found(store.renumbered(&renumbering)),
+            },
         };
         Self {
             tree: Arc::new(tree),

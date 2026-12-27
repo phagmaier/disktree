@@ -12,14 +12,15 @@ Spec: [SPEC.md](SPEC.md)
 
 - [ ] DT-011 — Remove old generations
   - Spec: Nix, Cleanup · Depends on: DT-008, DT-010
-  - `nix::Store::removed` gives the generations a choice removes and never includes a protected one. Its figures date from the start of the last scan, so read `Installed` again before acting: a rebuild or a newly opened program changes them.
-  - The Nix tab has no add button yet. The new action belongs in `cleaner::Action` and gets its own section and `HoldButton` in `src/review.rs`; the header button and `CleanupList` only count files so far.
-  - With every generation kept, the slider still shows what nothing uses. Decide whether that alone can be collected.
-  - Done when: tests cover the exact commands without running them, cancelling the password prompt changes nothing, and one real cleanup, run with the user's approval, frees the promised amount to within 2%.
+  - Built, tested against a fake Nix store and reviewed. Only the real cleanup remains.
+  - `src/main.rs` uses the installed scanner. Without the module it scans with limits and promises sizes before compression, so the real cleanup needs a window that starts `scanner/run-with-access.sh`.
+  - During it, also check that a second removal within five minutes asks for the password again.
+  - Done when: one real cleanup, run with the user's approval, frees the promised amount to within 2%.
 
 - [ ] DT-012 — Review everything that can delete or has extra access
   - Range: the commit before DT-009..the commit completing DT-011, plus the scanner from DT-003
   - `App::acting_in` is what lets a window remove anything. Only `src/main.rs` calls it with the real home; tests use temporary ones, and the examples never call it.
+  - `App::managing` does the same for generations and the Nix store. Only `src/main.rs` passes it `ThisMachine`; tests use a fake that runs nothing.
   - Check that no path skips the review screen, that no reviewed item can be swapped before it is moved, and that the scanner can't be made to write, run a program or read file contents.
 
 ## M4 — Replace the old app (outline)

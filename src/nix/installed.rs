@@ -12,7 +12,7 @@ use rusqlite::{Connection, OpenFlags};
 use super::{STORE, pages::table_pages, readahead::read_ahead_in_disk_order};
 
 const DATABASE: &str = "/nix/var/nix/db/db.sqlite";
-const PROFILES: &str = "/nix/var/nix/profiles";
+pub const PROFILES: &str = "/nix/var/nix/profiles";
 const RUNNING: &str = "/run/current-system";
 const BOOTED: &str = "/run/booted-system";
 
@@ -77,11 +77,16 @@ fn output_of(command: &mut Command) -> Result<String, String> {
         .output()
         .map_err(|error| format!("{program} couldn't start: {error}."))?;
     if !output.status.success() {
-        let problem = String::from_utf8_lossy(&output.stderr);
-        let problem = problem.trim().lines().last().unwrap_or("no reason given");
+        let problem = reason_in(&output.stderr);
         return Err(format!("{program} failed: {problem}."));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+pub fn reason_in(errors: &[u8]) -> String {
+    let errors = String::from_utf8_lossy(errors);
+    let reason = errors.trim().lines().last().unwrap_or("no reason given");
+    reason.trim_end_matches('.').to_owned()
 }
 
 fn rules(settings: &str) -> Rules {

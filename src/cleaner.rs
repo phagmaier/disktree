@@ -13,9 +13,14 @@ use rustix::fs::{CWD, Mode, OFlags, openat, syncfs};
 use crate::{
     cleanup::{Home, InTrash, Problem, Reviewed, Skipped, TRASH, Trashed},
     findings::Findings,
-    format, reclaim,
+    format,
+    nix::{
+        Generation, Holdings, LINKS, Machine, Nix, Plan, Removal, STORE, package_name, packages_in,
+        remove,
+    },
+    reclaim,
     scan::{Usage, current_usage},
-    tree::Move,
+    tree::{Move, Tree},
 };
 
 const LEAST_TOLD_GAIN: u64 = 1_000_000;
@@ -42,6 +47,11 @@ pub enum Action {
     Trash(Vec<Chosen>),
     Undo,
     Empty(Vec<InTrash>),
+    Collect {
+        machine: Arc<dyn Machine>,
+        generations: Vec<Generation>,
+        kept: usize,
+    },
 }
 
 #[derive(Clone, Default)]
@@ -49,6 +59,18 @@ pub struct History {
     pub moves: Vec<Move>,
     pub undoable: Vec<Vec<Trashed>>,
     pub partly_removed: HashSet<PathBuf>,
+    pub holdings: Option<Result<Arc<Holdings>, String>>,
+}
+
+impl History {
+    pub fn applied_to(&self, scanned: &Arc<Findings>, home: &Home) -> Arc<Findings> {
+        if self.moves.is_empty() && self.holdings.is_none() {
+            return scanned.clone();
+        }
+        let trash = home.folder.join(TRASH);
+        let trash = trash.to_string_lossy();
+        Arc::new(scanned.after(&self.moves, &trash, self.holdings.as_ref()))
+    }
 }
 
 #[derive(Default)]
@@ -64,6 +86,12 @@ pub struct Outcome {
     pub notice: Notice,
     pub usage: Usage,
     pub survey: Survey,
+    pub collection: Option<Collection>,
+}
+
+pub enum Collection {
+    Finished,
+    Stopped(Result<Plan, String>),
 }
 
 pub struct Task<T>(Receiver<T>);
@@ -116,6 +144,33 @@ pub fn survey(
     Task::start(notify, move || Survey::of(&home, &wanted))
 }
 
+pub fn plan(
+    machine: Arc<dyn Machine>,
+    findings: Arc<Findings>,
+    kept: usize,
+    notify: impl FnOnce() + Send + 'static,
+) -> Task<Result<Plan, String>> {
+    Task::start(notify, move || {
+        let holdings = Holdings::new(machine.installed()?);
+        let on_disk = machine.packages_on_disk().ok();
+        plan_now(&findings, &holdings, on_disk.as_ref(), kept)
+    })
+}
+
+fn plan_now(
+    findings: &Findings,
+    holdings: &Holdings,
+    on_disk: Option<&HashSet<String>>,
+    kept: usize,
+) -> Result<Plan, String> {
+    let on_disk = on_disk.ok_or("The Nix store couldn't be read.")?;
+    match &findings.nix {
+        Nix::Found(store) => Ok(store.plan_now(holdings, on_disk, &findings.tree, kept)),
+        Nix::Unknown(reason) => Err(reason.clone()),
+        Nix::Pending | Nix::Absent => Ok(Plan::default()),
+    }
+}
+
 pub fn run(
     action: Action,
     home: Arc<Home>,
@@ -125,15 +180,29 @@ pub fn run(
     notify: impl FnOnce() + Send + 'static,
 ) -> Task<Outcome> {
     Task::start(notify, move || {
+        let free_before = current_usage().free;
         let mut work = Work {
             home: &home,
             history,
             trashed: Vec::new(),
         };
+        let mut stopped = None;
+        let mut is_collected = false;
         let notice = match action {
             Action::Trash(chosen) => work.trash(chosen),
             Action::Undo => work.undo(),
             Action::Empty(items) => work.empty(&items),
+            Action::Collect {
+                machine,
+                generations,
+                kept,
+            } => {
+                let removal = remove(&*machine, &generations);
+                is_collected = removal.problem.is_none();
+                let notice = work.collect(&removal, &scanned.tree, free_before);
+                stopped = (!is_collected).then_some((removal, kept));
+                notice
+            }
         };
         let Work {
             history, trashed, ..
@@ -142,13 +211,20 @@ pub fn run(
             .into_iter()
             .filter(|wanted| !trashed.contains(&wanted.shown))
             .collect();
-        let findings = if history.moves.is_empty() {
-            scanned
+        let findings = history.applied_to(&scanned, &home);
+        let collection = if is_collected {
+            Some(Collection::Finished)
         } else {
-            let trash = home.folder.join(TRASH);
-            Arc::new(scanned.after(&history.moves, &trash.to_string_lossy()))
+            stopped.map(|(removal, kept)| {
+                let on_disk = removal.on_disk.as_ref();
+                let plan = removal
+                    .holdings
+                    .and_then(|holdings| plan_now(&findings, &holdings, on_disk, kept));
+                Collection::Stopped(plan)
+            })
         };
         Outcome {
+            collection,
             survey: Survey::of(&home, &still_wanted),
             usage: current_usage(),
             history,
@@ -284,12 +360,55 @@ impl Work<'_> {
             _ => format!("Removed {removed} from the trash, and only part of {partly}."),
         };
         Notice {
-            text: if gained >= LEAST_TOLD_GAIN {
-                format!("{text} {} more is free.", format::size(gained))
-            } else {
-                text
-            },
+            text: with_gain(text, gained),
             left: explained(&skipped),
+        }
+    }
+
+    fn collect(&mut self, removal: &Removal, scanned: &Tree, free_before: u64) -> Notice {
+        if let Some(on_disk) = &removal.on_disk {
+            let gone = packages_in(scanned)
+                .map(|package| package_name(scanned, package))
+                .filter(|name| !on_disk.contains(*name))
+                .map(|name| Move {
+                    from: format!("{STORE}/{name}"),
+                    name_in_trash: None,
+                });
+            let links = format!("{STORE}/{LINKS}");
+            let moves = &mut self.history.moves;
+            moves.retain(|moved| moved.from == links || !Path::new(&moved.from).starts_with(STORE));
+            moves.extend(gone);
+            if removal.problem.is_none() {
+                moves.push(Move {
+                    from: links,
+                    name_in_trash: None,
+                });
+            }
+        }
+        if removal.has_changed || removal.holdings.is_ok() {
+            self.history.holdings = Some(removal.holdings.clone());
+        }
+        finish_freeing(Path::new(STORE));
+        let gained = current_usage().free.saturating_sub(free_before);
+        let removed: Vec<_> = [
+            (removal.generations, "generation"),
+            (removal.packages, "package"),
+        ]
+        .into_iter()
+        .filter(|&(count, _)| count > 0)
+        .map(|(count, what)| counted(count, what))
+        .collect();
+        let text = if !removed.is_empty() {
+            format!("Removed {}.", removed.join(" and "))
+        } else if removal.problem.is_some() {
+            "Nothing was removed.".to_owned()
+        } else {
+            "There was nothing left to remove.".to_owned()
+        };
+        let stopped = |reason: &String| ("Stopped before finishing".to_owned(), reason.clone());
+        Notice {
+            text: with_gain(text, gained),
+            left: removal.problem.iter().map(stopped).collect(),
         }
     }
 
@@ -326,9 +445,21 @@ impl Work<'_> {
 }
 
 pub fn items_counted(count: usize) -> String {
+    counted(count, "item")
+}
+
+pub fn counted(count: usize, what: &str) -> String {
     match count {
-        1 => "1 item".to_owned(),
-        count => format!("{count} items"),
+        1 => format!("1 {what}"),
+        count => format!("{count} {what}s"),
+    }
+}
+
+fn with_gain(text: String, gained: u64) -> String {
+    if gained >= LEAST_TOLD_GAIN {
+        format!("{text} {} more is free.", format::size(gained))
+    } else {
+        text
     }
 }
 
