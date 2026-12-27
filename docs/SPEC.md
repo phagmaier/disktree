@@ -88,9 +88,9 @@ Accidental deletion should be close to impossible.
 
 Rules that apply whatever the interface does:
 
-- Only items inside the user's home on the home subvolume can be trashed. Home itself, `.config`, `.local`, `.local/share`, `.ssh`, `.gnupg` and the trash folder are refused, as is any folder containing a mount point or nested subvolume.
+- Only items inside the user's home on the home subvolume can be trashed. Home itself, `.config`, `.local`, `.local/share`, `.ssh`, `.gnupg` and the trash folder are refused, as is everything inside `.ssh`, `.gnupg` and the trash folder, and any folder containing a mount point or nested subvolume.
 - Symlinks are never followed. The link itself is the item.
-- Just before acting, each item is checked against what was reviewed (same file identity, type and modification time). Anything different is skipped and named; the rest continues.
+- Just before acting, each item is checked against what was reviewed (same file identity, type and modification time). Anything different is skipped and named; the rest continues. An edit deeper inside a reviewed folder doesn't change the folder itself, so it goes unnoticed; Undo brings it back.
 - A failed move leaves the original in place and names the reason. There is no fallback to permanent deletion.
 - While an action runs, every way of editing the list or starting another action is disabled.
 - Store paths are only ever removed by Nix's own commands.

@@ -4,24 +4,19 @@ Spec: [SPEC.md](SPEC.md)
 
 ## Status
 
-- Next: DT-009
-- Last done: DT-008
+- Next: DT-010
+- Last done: DT-009
 - To try a real scan without installing the module, build with `cargo build --release --workspace --bins --examples` and pass `scanner/run-with-access.sh` to the `scan_report`, `zoom_frames` or `launch_time` example. These add to the saved scans in `~/.local/state/disktree` unless `XDG_STATE_HOME` points elsewhere. The module's own check is `nix build .#checks.x86_64-linux.module`.
 
 ## M3 — Safe cleanup
-
-- [ ] DT-009 — Write the deletion safety tests for the user to review
-  - Spec: Cleanup · Depends on: DT-007
-  - Done when: each refusal, changed-item, failure and hold-to-confirm rule has a failing test named in plain language, run only against temporary folders, and the user has approved the list.
-  - Written in `tests/cleanup.rs` (22) and `tests/hold.rs` (11) against do-nothing versions of `src/cleanup.rs` and `src/hold.rs`. They are marked `#[ignore = "DT-010"]` so the normal checks stay green; run them with `cargo test --test cleanup --test hold -- --ignored`.
-  - Blocked: does the user approve the list, and should single items inside `.ssh` and `.gnupg` be refused too? The spec refuses only the folders themselves.
 
 - [ ] DT-010 — Cleanup list, review screen, trash, undo and empty trash
   - Spec: Cleanup · Depends on: DT-009
   - The map ignores Space until there is a list to add to. Its spoken description (`Map::describe`) leaves Space out too, and neither the details nor the Nix tab has an add button yet.
   - `Tree` paths aren't always the folder to act on: a joined block such as `target/debug` names only the innermost folder, and names that aren't valid UTF-8 are altered.
   - Removing one of two folders that share data, such as the pnpm store and a `node_modules`, frees less than its listed size.
-  - Remove the `ignore` marks from DT-009's tests, and give the flake's package `btrfs-progs` and `util-linux` as `nativeCheckInputs`: the tests make real subvolumes and private mounts, which the Nix build sandbox allows.
+  - DT-009's tests, `tests/cleanup.rs` and `tests/hold.rs`, are fixed: the user left approving the list to the agent, which approved it. They run against do-nothing versions of `src/cleanup.rs` and `src/hold.rs`; try them with `cargo test --test cleanup --test hold -- --ignored`.
+  - Remove their `ignore` marks, and give the flake's package `btrfs-progs` and `util-linux` as `nativeCheckInputs`: the tests make real subvolumes and private mounts, which the Nix build sandbox allows.
   - DT-009 has no screen to test. Still to cover here: only the review screen can start an action, and while one runs the map, the tabs, the Keep buttons and every other hold button are disabled.
   - Emptying the trash meets read-only folders, such as the Go modules Reclaim offers, whose contents can't be removed until the folder is made writable.
   - Done when: DT-009's tests pass and other file managers can restore what was trashed.

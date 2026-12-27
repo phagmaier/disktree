@@ -223,6 +223,19 @@ fn the_settings_app_data_and_key_folders_are_refused() {
 
 #[test]
 #[ignore = "DT-010"]
+fn everything_inside_the_key_folders_is_refused() {
+    let (_folder, place) = temporary();
+    for path in [".ssh/id_ed25519", ".gnupg/private-keys-v1.d/key"] {
+        let key = place.file(path);
+        for path in [key.parent().unwrap(), &key] {
+            let refusal = place.refusal(path);
+            assert!(matches!(refusal, Refusal::Protected), "{refusal:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "DT-010"]
 fn the_trash_folder_and_everything_in_it_are_refused() {
     let (_folder, place) = temporary();
     let trashed = place.file(&format!("{TRASH}/files/old"));
