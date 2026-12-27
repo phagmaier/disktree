@@ -1,9 +1,11 @@
 use disktree::hold::HoldButton;
 use eframe::egui::{
-    CentralPanel, Context, Event, Id, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Sense,
-    pos2, vec2,
+    CentralPanel, Color32, Context, Event, Id, Key, Modifiers, PointerButton, Pos2, RawInput, Rect,
+    Sense, Shape, pos2, vec2,
 };
 
+const RED: Color32 = Color32::from_rgb(0xff, 0x4a, 0x3d);
+const REVERSIBLE_HELD: Color32 = Color32::from_rgb(0xe8, 0xe6, 0xe1);
 const FRAME: f64 = 0.05;
 const TOO_SHORT: f64 = 1.45;
 const LONG_ENOUGH: f64 = 1.55;
@@ -19,6 +21,7 @@ struct Session {
     is_window_focused: bool,
     held_key: Option<Key>,
     confirmed: usize,
+    fills: Vec<(Color32, Rect)>,
 }
 
 impl Session {
@@ -31,6 +34,7 @@ impl Session {
             is_window_focused: true,
             held_key: None,
             confirmed: 0,
+            fills: Vec::new(),
         };
         session.wait(2.0 * FRAME);
         session
@@ -59,8 +63,21 @@ impl Session {
                 ui.interact(NEIGHBOUR, Id::unique("neighbour"), Sense::click());
             });
         });
+        self.fills = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Rect(rect) => Some((rect.fill, rect.rect)),
+                _ => None,
+            })
+            .collect();
         output.drop_without_applying_deltas();
         self.confirmed += usize::from(is_confirmed);
+    }
+
+    fn filled(&self, color: Color32) -> f32 {
+        let fills = self.fills.iter().filter(|(fill, _)| *fill == color);
+        fills.map(|(_, area)| area.width()).sum()
     }
 
     fn send(&mut self, event: Event) {
@@ -271,4 +288,30 @@ fn a_button_switched_off_while_an_action_runs_needs_a_new_press_afterwards() {
     session.release_pointer(BUTTON);
     assert_eq!(session.confirmed, 0);
     session.assert_a_full_hold_still_works();
+}
+
+#[test]
+fn only_a_permanent_hold_is_red_and_both_show_progress_until_cancelled() {
+    for is_reversible in [true, false] {
+        let mut session = Session::open();
+        if is_reversible {
+            session.button = HoldButton::new("Hold to move 1 item to trash").reversible();
+        }
+        let (own, other) = if is_reversible {
+            (REVERSIBLE_HELD, RED)
+        } else {
+            (RED, REVERSIBLE_HELD)
+        };
+        session.press_pointer(BUTTON);
+        session.wait(0.75);
+        let half = session.filled(own) / BUTTON.width();
+        assert!((0.45..0.55).contains(&half), "{half}");
+        assert_eq!(session.filled(other), 0.0);
+        session.point_at(NEIGHBOUR);
+        assert_eq!(session.filled(own), 0.0);
+        session.wait(2.0);
+        assert_eq!(session.confirmed, 0);
+        session.release_pointer(NEIGHBOUR);
+        session.assert_a_full_hold_still_works();
+    }
 }

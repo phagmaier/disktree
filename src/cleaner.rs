@@ -35,6 +35,7 @@ pub struct Wanted {
 pub struct Survey {
     pub items: HashMap<String, Result<Reviewed, Problem>>,
     pub trash: Result<Vec<InTrash>, String>,
+    pub refused_trash: HashMap<PathBuf, Problem>,
 }
 
 #[derive(Default)]
@@ -100,6 +101,8 @@ pub struct Outcome {
     pub history: History,
     pub findings: Arc<Findings>,
     pub trashed: Vec<String>,
+    pub refused: Vec<(String, Problem)>,
+    pub refused_trash: Vec<Skipped>,
     pub notice: Notice,
     pub usage: Usage,
     pub trash: TrashChanges,
@@ -202,6 +205,8 @@ pub fn run(
             history,
             trash: TrashChanges::default(),
             trashed: Vec::new(),
+            refused: Vec::new(),
+            refused_trash: Vec::new(),
         };
         let mut stopped = None;
         let mut is_collected = false;
@@ -225,6 +230,8 @@ pub fn run(
             history,
             trash,
             trashed,
+            refused,
+            refused_trash,
             ..
         } = work;
         let findings = history.applied_to(&scanned, &home);
@@ -246,6 +253,8 @@ pub fn run(
             history,
             findings,
             trashed,
+            refused,
+            refused_trash,
             notice,
         }
     })
@@ -253,6 +262,9 @@ pub fn run(
 
 impl Survey {
     pub fn update_trash(&mut self, changes: TrashChanges) {
+        for item in &changes.added {
+            self.refused_trash.remove(&item.path);
+        }
         if let Ok(items) = &mut self.trash {
             if !changes.removed.is_empty() {
                 items.retain(|item| !changes.removed.contains(&item.path));
@@ -263,6 +275,23 @@ impl Survey {
             }
             items.extend(changes.added);
         }
+    }
+
+    pub fn refuse(&mut self, refused: Vec<(String, Problem)>, refused_trash: Vec<Skipped>) {
+        let refused = refused.into_iter();
+        self.items
+            .extend(refused.map(|(shown, problem)| (shown, Err(problem))));
+        let refused_trash = refused_trash.into_iter();
+        self.refused_trash
+            .extend(refused_trash.map(|skipped| (skipped.path, skipped.problem)));
+    }
+
+    pub fn removable_trash(&self) -> Vec<InTrash> {
+        let items = self.trash.iter().flatten();
+        items
+            .filter(|item| !self.refused_trash.contains_key(&item.path))
+            .cloned()
+            .collect()
     }
 
     fn of(home: &Home, wanted: &[Wanted]) -> Self {
@@ -281,6 +310,7 @@ impl Survey {
             trash: home
                 .review_trash()
                 .map_err(|error| format!("The trash can't be read: {error}.")),
+            refused_trash: HashMap::new(),
         }
     }
 }
@@ -290,6 +320,8 @@ struct Work<'a> {
     history: History,
     trash: TrashChanges,
     trashed: Vec<String>,
+    refused: Vec<(String, Problem)>,
+    refused_trash: Vec<Skipped>,
 }
 
 impl Work<'_> {
@@ -326,10 +358,14 @@ impl Work<'_> {
                 .collect();
             self.history.undoable.push(moved.trashed);
         }
-        Notice {
-            text,
-            left: explained(&moved.skipped),
+        let left = explained(&moved.skipped);
+        for skipped in moved.skipped {
+            let mut chosen = chosen.iter();
+            if let Some(item) = chosen.find(|item| item.reviewed.path == skipped.path) {
+                self.refused.push((item.shown.clone(), skipped.problem));
+            }
         }
+        Notice { text, left }
     }
 
     fn undo(&mut self) -> Notice {
@@ -410,9 +446,11 @@ impl Work<'_> {
             (_, 0) => format!("Removed {removed} from the trash."),
             _ => format!("Removed {removed} from the trash, and only part of {partly}."),
         };
+        let left = explained(&skipped);
+        self.refused_trash = skipped;
         Notice {
             text: with_gain(text, gained),
-            left: explained(&skipped),
+            left,
         }
     }
 

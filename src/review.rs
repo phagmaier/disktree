@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    Color32, Galley, Id, Key, Modifiers, Rect, Role, ScrollArea, Sense, Shape, Stroke, Ui,
-    UiBuilder, WidgetInfo, accesskit::Live, pos2, vec2,
+    Align, Color32, Galley, Id, Key, Modifiers, Pos2, Rect, Role, ScrollArea, Sense, Shape, Stroke,
+    Ui, UiBuilder, WidgetInfo, accesskit::Live, pos2, style::ScrollAnimation, vec2,
 };
 
 use crate::{
@@ -30,6 +30,9 @@ const HOLD_GAP: f32 = 16.0;
 const LINE_HEIGHT: f32 = 19.6;
 const SMALL_LINE_HEIGHT: f32 = 18.2;
 const MOST_ROWS: usize = 40;
+const RESULT_PADDING: f32 = 12.0;
+const BUTTON_GAP: f32 = 10.0;
+const ESTIMATE_HEIGHT: f32 = 24.0;
 
 const TITLE: TextStyle = TextStyle::new(30.0, 800.0).tracked(-0.02);
 const TITLE_HEIGHT: f32 = 42.0;
@@ -48,7 +51,14 @@ pub struct Item {
 
 pub struct TrashContents {
     pub amount: String,
-    pub items: Vec<(String, String)>,
+    pub removable: usize,
+    pub items: Vec<TrashItem>,
+}
+
+pub struct TrashItem {
+    pub path: String,
+    pub amount: String,
+    pub note: String,
 }
 
 pub struct OldPackages<'a> {
@@ -82,14 +92,18 @@ pub struct Review {
     trash: HoldButton,
     empty: HoldButton,
     collect: HoldButton,
+    page_height: f32,
+    are_reasons_wanted: bool,
 }
 
 impl Default for Review {
     fn default() -> Self {
         Self {
-            trash: HoldButton::new(""),
+            trash: HoldButton::new("").reversible(),
             empty: HoldButton::new(""),
             collect: HoldButton::new(""),
+            page_height: 0.0,
+            are_reasons_wanted: false,
         }
     }
 }
@@ -104,17 +118,42 @@ impl Review {
         if has_left {
             return Some(Choice::Back);
         }
-        let builder = UiBuilder::new().max_rect(area).id_salt("review");
-        ui.scope_builder(builder, |ui| {
-            ui.set_clip_rect(area.intersect(ui.clip_rect()));
-            style_scroll_bar(ui);
-            ScrollArea::vertical()
-                .id_salt("review list")
-                .auto_shrink(false)
-                .show(ui, |ui| self.show_page(ui, view, area.width()))
-                .inner
-        })
-        .inner
+        let result = ResultStrip::measure(ui, view, area);
+        let page = area.with_max_y(
+            result
+                .as_ref()
+                .map_or(area.bottom(), |strip| strip.area.top()),
+        );
+        let has_shrunk = page.height() < self.page_height;
+        self.page_height = page.height();
+        let scroll = ScrollArea::vertical()
+            .id_salt("review list")
+            .auto_shrink(false);
+        let builder = UiBuilder::new().max_rect(page).id_salt("review");
+        let from_page = ui
+            .scope_builder(builder, |ui| {
+                ui.set_clip_rect(page.intersect(ui.clip_rect()));
+                style_scroll_bar(ui);
+                let show = |ui: &mut Ui| {
+                    let choice = self.show_page(ui, view, page.width());
+                    if has_shrunk {
+                        keep_focus_in_view(ui);
+                    }
+                    choice
+                };
+                scroll.show(ui, show).inner
+            })
+            .inner;
+        let from_strip = match result.and_then(|strip| strip.show(ui, view)) {
+            Some(StripChoice::Undo) => Some(Choice::Undo),
+            Some(StripChoice::ShowReasons) => {
+                self.are_reasons_wanted = true;
+                ui.ctx().request_repaint();
+                None
+            }
+            None => None,
+        };
+        from_page.or(from_strip)
     }
 
     fn show_page(&mut self, ui: &mut Ui, view: &View, width: f32) -> Option<Choice> {
@@ -139,15 +178,16 @@ impl Review {
         page.y += button::HEIGHT + 10.0;
         page.line("Review cleanup", TITLE, INK, TITLE_HEIGHT);
         page.paragraph(
-            "Nothing is deleted until you hold a button on this page. Pressing Enter does nothing.",
+            "Hold a button for 1.5 seconds to act. Release early or move away to cancel. \
+             Moving to trash can be undone here. The other actions can't.",
             BODY,
             MID,
             LINE_HEIGHT,
         );
 
-        if page.show_notice(view) {
-            choice = Some(Choice::Undo);
-        }
+        let is_wanted = std::mem::take(&mut self.are_reasons_wanted);
+        page.show_reasons(&view.notice.left, is_wanted);
+        page.show_estimates(&estimates(view));
         if !view.items.is_empty() {
             let chosen = page.section(|page| self.show_items(page, view));
             choice = choice.or(chosen);
@@ -180,7 +220,8 @@ impl Review {
     fn show_items(&mut self, page: &mut Page, view: &View) -> Option<Choice> {
         page.heading("Move to trash", &view.total);
         page.paragraph(
-            "You can undo this. The space is freed when you empty the trash. \
+            "You can undo this until you close the app or empty the trash. \
+             No space is freed until the trash is emptied. \
              Folders that share data, such as pnpm packages, can free less than their size.",
             BODY,
             MID,
@@ -216,18 +257,18 @@ impl Review {
     ) -> Option<Choice> {
         page.heading("Empty trash", &trash.amount);
         page.paragraph(
-            "Permanent. This frees the space for good and can't be undone.",
+            "Permanent. These items can't be restored, including any you just moved here.",
             BODY,
             MID,
             LINE_HEIGHT,
         );
-        for (path, amount) in &trash.items {
-            page.item(path, amount, "", None);
+        for item in &trash.items {
+            page.item(&item.path, &item.amount, &item.note, None);
         }
-        let count = items_counted(trash.items.len());
+        let count = items_counted(trash.removable);
         let label = format!("Hold to permanently delete {count}");
         self.empty.relabel(label);
-        let is_ready = view.waiting.is_none() && !view.is_busy;
+        let is_ready = view.waiting.is_none() && !view.is_busy && trash.removable > 0;
         page.hold(&mut self.empty, is_ready, view.waiting)
             .then_some(Choice::Empty)
     }
@@ -246,11 +287,7 @@ impl Review {
                 return None;
             }
         };
-        let mut amount = format::size(plan.bytes);
-        if plan.unmeasured > 0 {
-            amount = format!("At least {amount}");
-        }
-        page.heading("Remove old Nix packages", &amount);
+        page.heading("Remove old Nix packages", &plan_amount(plan));
         if plan.is_empty() {
             page.paragraph("There is nothing left to remove.", BODY, INK, LINE_HEIGHT);
             return None;
@@ -299,6 +336,174 @@ impl Review {
         page.hold(&mut self.collect, is_ready, *waiting)
             .then_some(Choice::Collect)
     }
+}
+
+fn plan_amount(plan: &Plan) -> String {
+    let amount = format::size(plan.bytes);
+    if plan.unmeasured > 0 {
+        format!("At least {amount}")
+    } else {
+        amount
+    }
+}
+
+fn estimates(view: &View) -> Vec<(&'static str, String)> {
+    let trash = view.trash.as_ref().ok();
+    let trash = trash.filter(|trash| trash.removable > 0);
+    let plan = view.old_packages.as_ref().and_then(|old| old.plan.ok());
+    let plan = plan.filter(|plan| !plan.is_empty());
+    [
+        trash.map(|trash| ("Emptying the trash frees now", trash.amount.clone())),
+        plan.map(|plan| ("Removing old Nix packages frees now", plan_amount(plan))),
+        (view.movable > 0).then(|| {
+            let label = "Moving to trash frees only after you empty it";
+            (label, format!("Up to {}", view.total))
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn keep_focus_in_view(ui: &Ui) {
+    let focused = ui.memory(|memory| memory.focused());
+    let is_in_page = |id: &Id| ![undo_id(), reasons_id()].contains(id);
+    if let Some(focused) = focused.filter(is_in_page)
+        && let Some(response) = ui.ctx().read_response(focused)
+    {
+        ui.scroll_to_rect(response.rect, None);
+    }
+}
+
+fn undo_id() -> Id {
+    Id::unique("undo")
+}
+
+fn reasons_id() -> Id {
+    Id::unique("show reasons")
+}
+
+enum StripChoice {
+    Undo,
+    ShowReasons,
+}
+
+struct ResultStrip {
+    area: Rect,
+    left: f32,
+    text: Arc<Galley>,
+    text_top: f32,
+    undo: Option<(String, Pos2)>,
+    reasons: Option<Pos2>,
+}
+
+impl ResultStrip {
+    fn measure(ui: &Ui, view: &View, area: Rect) -> Option<Self> {
+        let Notice { text, left: kept } = view.notice;
+        if text.is_empty() && view.undoable == 0 {
+            return None;
+        }
+        let mut shown = if text.is_empty() {
+            "Your last move can still be undone.".to_owned()
+        } else {
+            text.clone()
+        };
+        if !kept.is_empty() {
+            let problems = counted(kept.len(), "problem");
+            shown.push_str(&format!(" {problems} listed above."));
+        }
+        let painter = ui.painter();
+        let column = (area.width() - SIDE * 2.0).min(WIDEST);
+        let left = (area.left() + (area.width() - column) / 2.0).round();
+        let undo =
+            (view.undoable > 0).then(|| format!("Undo moving {}", items_counted(view.undoable)));
+        let undo_width = undo
+            .as_ref()
+            .map(|label| Button::new(undo_id(), label).size(painter).x);
+        let reasons_width = (!kept.is_empty()).then(|| reasons_button().size(painter).x);
+        let widths = [reasons_width, undo_width];
+        let widths = widths.iter().flatten().map(|width| width + BUTTON_GAP);
+        let buttons = (widths.sum::<f32>() - BUTTON_GAP).max(0.0);
+        let is_beside = buttons > 0.0 && buttons + COLUMN_GAP <= column / 2.0;
+        let text_width = if is_beside {
+            column - buttons - COLUMN_GAP
+        } else {
+            column
+        };
+        let parts = [(shown.as_str(), STRONG, INK)];
+        let text = text::paragraph(painter, &parts, text_width, LINE_HEIGHT, MOST_ROWS);
+        let text_height = text.size().y;
+        let height = if is_beside {
+            text_height.max(button::HEIGHT)
+        } else if buttons > 0.0 {
+            text_height + BUTTON_GAP + button::HEIGHT
+        } else {
+            text_height
+        };
+        let strip_height = SECTION_RULE + RESULT_PADDING * 2.0 + height;
+        let area = area.with_min_y((area.bottom() - strip_height).round());
+        let top = area.top() + SECTION_RULE + RESULT_PADDING;
+        let (text_top, mut x, y) = if is_beside {
+            let text_top = top + (height - text_height) / 2.0;
+            let button_top = top + (height - button::HEIGHT) / 2.0;
+            (text_top, left + column - buttons, button_top)
+        } else {
+            (top, left, top + text_height + BUTTON_GAP)
+        };
+        let mut place = |width: f32| {
+            let position = pos2(x, y);
+            x += width + BUTTON_GAP;
+            position
+        };
+        let reasons = reasons_width.map(&mut place);
+        let undo = undo.zip(undo_width.map(&mut place));
+        Some(Self {
+            area,
+            left,
+            text,
+            text_top,
+            undo,
+            reasons,
+        })
+    }
+
+    fn show(self, ui: &Ui, view: &View) -> Option<StripChoice> {
+        let painter = ui.painter();
+        painter.rect_filled(self.area, 0.0, SURFACE);
+        let edge = self.area.with_max_y(self.area.top() + SECTION_RULE);
+        painter.rect_filled(edge, 0.0, INK);
+        let baseline = STRONG.baseline_in_line(self.text_top, LINE_HEIGHT);
+        let response = ui.interact(self.area, Id::unique("cleanup notice"), Sense::hover());
+        response.widget_info(|| {
+            let kept = view.notice.left.iter();
+            let kept = kept.map(|(path, reason)| format!(" {path}: {reason}"));
+            let label = self.text.text().to_owned() + &kept.collect::<String>();
+            WidgetInfo::labeled(Role::Label, true, label)
+        });
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
+        text::draw(painter, self.left, baseline, self.text, INK);
+        let mut choice = None;
+        if let Some(position) = self.reasons
+            && reasons_button().show(ui, position)
+        {
+            choice = Some(StripChoice::ShowReasons);
+        }
+        if let Some((label, position)) = self.undo {
+            let undo = Button {
+                is_enabled: !view.is_busy && view.waiting.is_none(),
+                ..Button::new(undo_id(), &label)
+            };
+            if undo.show(ui, position) {
+                choice = Some(StripChoice::Undo);
+            }
+        }
+        choice
+    }
+}
+
+fn reasons_button() -> Button<'static> {
+    Button::new(reasons_id(), "Show why")
 }
 
 struct Page<'a> {
@@ -384,58 +589,55 @@ impl Page<'_> {
         shown
     }
 
-    fn show_notice(&mut self, view: &View) -> bool {
-        let Notice { text, left } = view.notice;
-        if text.is_empty() && view.undoable == 0 {
-            return false;
+    fn show_reasons(&mut self, reasons: &[(String, String)], is_wanted: bool) {
+        if reasons.is_empty() {
+            return;
         }
-        let label = format!("Undo moving {}", items_counted(view.undoable));
+        let top = self.y;
         self.section(|page| {
-            let top = page.y;
-            let undo = Button {
-                is_enabled: !view.is_busy && view.waiting.is_none(),
-                ..Button::new(Id::unique("undo"), &label)
-            };
-            let right = page.right;
-            let undo_width = undo.size(page.ui.painter()).x;
-            let is_beside = right - page.left > undo_width * 2.5;
-            if view.undoable > 0 && is_beside {
-                page.right -= undo_width + COLUMN_GAP;
-                page.y += (button::HEIGHT - LINE_HEIGHT) / 2.0;
-            }
-            page.paragraph(text, STRONG, INK, LINE_HEIGHT);
-            for (path, reason) in left {
+            page.heading("Problems with the last action", "");
+            for (path, reason) in reasons {
                 page.y += 6.0;
                 page.paragraph(path, BODY, INK, LINE_HEIGHT);
                 page.paragraph(reason, SMALL, MID, SMALL_LINE_HEIGHT);
             }
-            let block = Rect::from_min_max(pos2(page.left, top), pos2(page.right, page.y));
-            let response = page
+        });
+        if is_wanted {
+            let area = Rect::from_min_max(pos2(self.left, top), pos2(self.right, self.y));
+            self.ui
+                .scroll_to_rect_animation(area, Some(Align::TOP), ScrollAnimation::none());
+        }
+    }
+
+    fn show_estimates(&mut self, estimates: &[(&str, String)]) {
+        if estimates.is_empty() {
+            return;
+        }
+        self.y += SECTION_GAP;
+        self.line("Estimated space", STRONG, INK, ESTIMATE_HEIGHT);
+        for (label, amount) in estimates {
+            let painter = self.ui.painter();
+            let spoken = format!("{label}: {amount}");
+            let amount = text::measure(painter, amount, STRONG);
+            let amount_left = self.right - amount.size().x;
+            let width = amount_left - COLUMN_GAP - self.left;
+            let parts = [(*label, BODY, MID)];
+            let label_text = text::paragraph(painter, &parts, width, LINE_HEIGHT, MOST_ROWS);
+            let top = self.y + (ESTIMATE_HEIGHT - LINE_HEIGHT) / 2.0;
+            let height = label_text.size().y + ESTIMATE_HEIGHT - LINE_HEIGHT;
+            let row =
+                Rect::from_min_max(pos2(self.left, self.y), pos2(self.right, self.y + height));
+            let response = self
                 .ui
-                .interact(block, Id::unique("cleanup notice"), Sense::hover());
-            response.widget_info(|| {
-                let left = left
-                    .iter()
-                    .map(|(path, reason)| format!(" {path}: {reason}"));
-                WidgetInfo::labeled(Role::Label, true, text.clone() + &left.collect::<String>())
-            });
-            page.ui
-                .ctx()
-                .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
-            page.right = right;
-            if view.undoable == 0 {
-                return false;
-            }
-            let position = if is_beside {
-                pos2(right - undo_width, top)
-            } else {
-                page.y += 10.0;
-                pos2(page.left, page.y)
-            };
-            let is_undone = undo.show(page.ui, position);
-            page.y = page.y.max(position.y + button::HEIGHT);
-            is_undone
-        })
+                .interact(row, Id::unique(("estimate", label)), Sense::hover());
+            response.widget_info(|| WidgetInfo::labeled(Role::Label, true, spoken.clone()));
+            let painter = self.ui.painter();
+            let baseline = STRONG.baseline_in_line(top, LINE_HEIGHT);
+            text::draw(painter, amount_left, baseline, amount, INK);
+            let baseline = BODY.baseline_in_line(top, LINE_HEIGHT);
+            text::draw(painter, self.left, baseline, label_text, MID);
+            self.y = row.bottom();
+        }
     }
 
     fn item(&mut self, path: &str, amount: &str, note: &str, keep: Option<(&Item, bool)>) -> bool {

@@ -93,7 +93,7 @@ Label the estimate "Potentially reclaimable", not "Safe to reclaim". The panel s
 
 Accidental deletion should be close to impossible.
 
-Separate the estimates for space freed by each permanent action now from space that moving files to trash can free only after emptying it. Don't count refused items or count the same bytes twice. Use a neutral hold button for moving to trash and red hold buttons for permanent actions. Show progress on each. Keep the action result and available Undo visible while scrolling, without covering the paths, controls or keyboard focus.
+Separate the estimates for space freed by each permanent action now from space that moving files to trash can free only after emptying it. Don't count refused items or count the same bytes twice. Use a neutral hold button for moving to trash and red hold buttons for permanent actions. Show progress on each. Keep the action result and available Undo in a strip below the scrolling page, so neither covers the paths, controls or keyboard focus. When an action has problems, the strip counts them and "Show why" scrolls to the reasons.
 
 1. The map and tabs only add to or remove from the cleanup list.
 2. Deletion happens only on the review screen, which lists full paths, sizes and consequences.
@@ -109,7 +109,7 @@ Rules that apply whatever the interface does:
 
 - Only items inside the user's home on the home subvolume can be trashed. Home itself, `.config`, `.local`, `.local/share`, `.ssh`, `.gnupg` and the trash folder are refused, as is everything inside `.ssh`, `.gnupg` and the trash folder, and any folder containing a mount point or nested subvolume.
 - Cleanup is unavailable if the home folder doesn't match the local account. Symlinks are never followed, even on the way to the home folder. The link itself is the item.
-- Just before acting, each item is checked against what was reviewed (same file identity, type and modification time). Anything different is skipped and named; the rest continues. An edit deeper inside a reviewed folder doesn't change the folder itself, so it goes unnoticed; Undo brings it back.
+- Just before acting, each item is checked against what was reviewed (same file identity, type and modification time). Anything different is skipped and named; the rest continues. A skipped item leaves the estimates and the action until the review is reopened or a new scan rechecks it. Its row says why. An edit deeper inside a reviewed folder doesn't change the folder itself, so it goes unnoticed; Undo brings it back.
 - A failed move leaves the original in place and names the reason. There is no fallback to permanent deletion.
 - While an action runs, every way of editing the list or starting another action is disabled.
 - Store paths are only ever removed by Nix's own commands.

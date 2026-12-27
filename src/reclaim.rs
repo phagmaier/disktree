@@ -124,7 +124,7 @@ impl Reclaim {
             Self::BuildOutput => "Next build takes a few minutes",
             Self::NodePackages => "Reinstalled with pnpm install",
             Self::PythonPackages => "Reinstalled with uv sync",
-            Self::Cache => "Rebuilt automatically when next needed",
+            Self::Cache => "Most apps rebuild it. Offline data can be lost",
             Self::Downloads => "Downloaded again when next needed",
             Self::BuildDownloads => "Downloaded again on the next build",
             Self::Shaders => "Games stutter briefly while it rebuilds",
@@ -162,11 +162,11 @@ impl Group {
 
     pub fn note(self) -> &'static str {
         match self {
-            Self::BuildFolders => "Building or installing recreates these",
-            Self::Caches => "Apps recreate these",
+            Self::BuildFolders => "Rebuilding takes time and may download files",
+            Self::Caches => "Some data, like clipboard history, is lost",
             Self::NixPackages => "Removed through Nix, cannot be undone",
             Self::Docker => "Not counted. Some images may be in use",
-            Self::Trash => "Files you already deleted",
+            Self::Trash => "Emptying the trash can't be undone",
         }
     }
 }

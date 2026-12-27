@@ -8,13 +8,13 @@ use crate::{
         self, Action, Answer, Chosen, Collection, History, Notice, Outcome, Survey, Task, Wanted,
         counted, items_counted,
     },
-    cleanup::Home,
+    cleanup::{Home, InTrash, Problem},
     cleanup_list::CleanupList,
     format,
     nix::{Machine, Nix, Plan, Store},
     panel::ListChange,
     reclaim::{Group, Reclaim},
-    review::{Choice, Item, OldPackages, Review, TrashContents, View},
+    review::{Choice, Item, OldPackages, Review, TrashContents, TrashItem, View},
 };
 
 const OWN_FILES: &str = "Your own files. Not recreated automatically.";
@@ -95,7 +95,7 @@ impl App {
         let store = self.listed_store();
         if store.is_some() || !self.cleaning.list.is_empty() {
             let old_packages = store.map_or(0, |store| store.freed(self.kept_generations));
-            HeaderButton::Cleanup(self.cleaning.list.total(&self.shown.tree) + old_packages)
+            HeaderButton::Cleanup(self.movable_bytes(None) + old_packages)
         } else if trash > 0 || !self.cleaning.history.undoable.is_empty() {
             HeaderButton::Trash(trash)
         } else {
@@ -274,6 +274,7 @@ impl App {
         if let Some(page) = &mut self.cleaning.page {
             if let Some(survey) = &mut page.survey {
                 survey.update_trash(outcome.trash);
+                survey.refuse(outcome.refused, outcome.refused_trash);
             }
             match outcome.collection {
                 Some(Collection::Stopped(plan)) => page.plan = plan,
@@ -324,7 +325,7 @@ impl App {
                 .is_some_and(|packages| packages.waiting.is_none());
         let view = View {
             old_packages,
-            total: format::size(self.cleaning.list.total(&self.shown.tree)),
+            total: format::size(self.movable_bytes(survey)),
             items: &items,
             movable,
             trash: self.trash_contents(survey),
@@ -355,9 +356,10 @@ impl App {
                 self.start(Action::Trash(chosen), text, ui.ctx());
             }
             Some(Choice::Empty) if can_act => {
-                if let Some(Ok(trash)) = survey.map(|survey| &survey.trash) {
+                let trash = survey.map(Survey::removable_trash).unwrap_or_default();
+                if !trash.is_empty() {
                     let text = "Emptying the trash. This can take a few minutes.".to_owned();
-                    self.start(Action::Empty(trash.clone()), text, ui.ctx());
+                    self.start(Action::Empty(trash), text, ui.ctx());
                 }
             }
             Some(Choice::Collect) if can_collect => {
@@ -416,9 +418,12 @@ impl App {
             let cost = node.reclaim.map_or(OWN_FILES, Reclaim::cost).to_owned();
             let (path, note, is_refused) = match found {
                 Some(Ok(reviewed)) => (reviewed.path.to_string_lossy().into_owned(), cost, false),
+                Some(Err(problem @ Problem::LeftAt(_))) => {
+                    (entry.path.clone(), reason_to_stay(problem), true)
+                }
                 Some(Err(problem)) => (
                     entry.path.clone(),
-                    format!("Stays where it is. {}", problem.explain()),
+                    format!("Stays where it is. {}", reason_to_stay(problem)),
                     true,
                 ),
                 None => (entry.path.clone(), cost, false),
@@ -432,6 +437,13 @@ impl App {
             (item, is_refused)
         };
         self.cleaning.list.entries().iter().map(describe).collect()
+    }
+
+    fn movable_bytes(&self, survey: Option<&Survey>) -> u64 {
+        self.cleaning.list.total(&self.shown.tree, |path| {
+            let found = survey.and_then(|survey| survey.items.get(path));
+            !matches!(found, Some(Err(_)))
+        })
     }
 
     fn chosen(&self, survey: Option<&Survey>) -> Vec<Chosen> {
@@ -461,24 +473,41 @@ impl App {
             let node = self.shown.tree.find(&path.to_string_lossy())?;
             Some(self.shown.tree.node(node).bytes)
         };
-        let mut sizes: Vec<_> = trash
-            .iter()
-            .map(|item| (item.path.to_string_lossy().into_owned(), size(&item.path)))
-            .collect();
+        let mut sizes: Vec<_> = trash.iter().map(|item| (item, size(&item.path))).collect();
         sizes.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
-        let total = format::size(sizes.iter().filter_map(|(_, bytes)| *bytes).sum());
-        let has_unmeasured = sizes.iter().any(|(_, bytes)| bytes.is_none());
+        let problem_of =
+            |item: &InTrash| survey.and_then(|survey| survey.refused_trash.get(&item.path));
+        let removable: Vec<_> = sizes
+            .iter()
+            .filter(|(item, _)| problem_of(item).is_none())
+            .map(|(_, bytes)| *bytes)
+            .collect();
+        let total = format::size(removable.iter().flatten().sum());
         Ok(TrashContents {
-            amount: if has_unmeasured {
+            removable: removable.len(),
+            amount: if removable.contains(&None) {
                 format!("At least {total}")
             } else {
                 total
             },
             items: sizes
                 .into_iter()
-                .map(|(path, bytes)| (path, bytes.map_or("Not measured".to_owned(), format::size)))
+                .map(|(item, bytes)| TrashItem {
+                    path: item.path.to_string_lossy().into_owned(),
+                    amount: bytes.map_or("Not measured".to_owned(), format::size),
+                    note: problem_of(item).map_or_else(String::new, reason_to_stay),
+                })
                 .collect(),
         })
+    }
+}
+
+fn reason_to_stay(problem: &Problem) -> String {
+    let reason = problem.explain();
+    if matches!(problem, Problem::Failed(_)) {
+        format!("{reason} Reopen the review to try again.")
+    } else {
+        reason
     }
 }
 

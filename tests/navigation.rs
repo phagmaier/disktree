@@ -1072,3 +1072,26 @@ fn the_old_packages_in_reclaim_lead_to_the_nix_tab() {
     session.settle();
     session.position_of("Keep the newest 5, free 10.6 GB");
 }
+
+#[test]
+fn reclaim_group_notes_state_consequences_in_full_at_both_widths() {
+    for width in [1440.0, 720.0] {
+        let mut session = Session::with([width, 3000.0], Motion::reduced());
+        session.click(session.position_of("Reclaim").center());
+        session.settle();
+        let is_whole = |wanted: &str| {
+            session.shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, Shape::Text(text)
+                    if text.galley.text() == wanted && !text.galley.elided)
+            })
+        };
+        for note in [
+            "Rebuilding takes time and may download files",
+            "Some data, like clipboard history, is lost",
+            "Emptying the trash can't be undone",
+            "Most apps rebuild it. Offline data can be lost",
+        ] {
+            assert!(is_whole(note), "{note} at {width}");
+        }
+    }
+}

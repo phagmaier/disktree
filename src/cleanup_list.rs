@@ -34,8 +34,9 @@ impl CleanupList {
         &self.entries
     }
 
-    pub fn total(&self, tree: &Tree) -> u64 {
-        tree.total(self.entries.iter().map(|entry| entry.node))
+    pub fn total(&self, tree: &Tree, is_counted: impl Fn(&str) -> bool) -> u64 {
+        let counted = self.entries.iter().filter(|entry| is_counted(&entry.path));
+        tree.total(counted.map(|entry| entry.node))
     }
 
     pub fn standing(&self, tree: &Tree, home: &Home, node: NodeId) -> Standing {
@@ -158,7 +159,7 @@ mod tests {
         list.toggle(&tree, &home, inside);
         assert_eq!(list.entries().len(), 2);
         let both = tree.node(at("Projects/tern")).bytes + tree.node(at("Music")).bytes;
-        assert_eq!(list.total(&tree), both);
+        assert_eq!(list.total(&tree, |_| true), both);
         list.toggle(&tree, &home, at("Projects/tern"));
         assert_eq!(list.standing(&tree, &home, inside), Standing::Free);
     }

@@ -264,7 +264,7 @@
          "gigabytes": 2.1,
          "kind": "apps",
          "reclaim": "cache",
-         "note": "Rebuilt automatically when next needed",
+         "note": "Most apps rebuild it. Offline data can be lost",
          "changed_gigabytes": 0.9
         },
         {
@@ -272,28 +272,28 @@
          "gigabytes": 1.7,
          "kind": "apps",
          "reclaim": "cache",
-         "note": "Rebuilt automatically when next needed"
+         "note": "Most apps rebuild it. Offline data can be lost"
         },
         {
          "name": "pnpm",
          "gigabytes": 1.2,
          "kind": "apps",
          "reclaim": "cache",
-         "note": "Rebuilt automatically when next needed"
+         "note": "Most apps rebuild it. Offline data can be lost"
         },
         {
          "name": "mesa_shader_cache",
          "gigabytes": 0.4,
          "kind": "apps",
          "reclaim": "cache",
-         "note": "Rebuilt automatically when next needed"
+         "note": "Most apps rebuild it. Offline data can be lost"
         },
         {
          "name": "thumbnails",
          "gigabytes": 0.2,
          "kind": "apps",
          "reclaim": "cache",
-         "note": "Rebuilt automatically when next needed"
+         "note": "Most apps rebuild it. Offline data can be lost"
         }
        ]
       },

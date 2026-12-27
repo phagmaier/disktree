@@ -5,7 +5,9 @@ use eframe::egui::{
 
 use crate::{
     text::{self, TextStyle},
-    theme::{HOLD, INK, MID, ON_HOLD, ON_RED, RED, SURFACE},
+    theme::{
+        BACKGROUND, HOLD, INK, MID, ON_HOLD, ON_RED, RED, REVERSIBLE_HELD, REVERSIBLE_HOLD, SURFACE,
+    },
 };
 
 const SECONDS: f64 = 1.5;
@@ -29,6 +31,7 @@ struct Hold {
 
 pub struct HoldButton {
     label: String,
+    is_reversible: bool,
     hold: Option<Hold>,
 }
 
@@ -36,13 +39,22 @@ impl HoldButton {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
+            is_reversible: false,
             hold: None,
+        }
+    }
+
+    pub fn reversible(self) -> Self {
+        Self {
+            is_reversible: true,
+            ..self
         }
     }
 
     pub fn relabel(&mut self, label: String) {
         if label != self.label {
-            *self = Self::new(label);
+            self.label = label;
+            self.hold = None;
         }
     }
 
@@ -110,15 +122,25 @@ impl HoldButton {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let share = self.hold.map_or(0.0, |hold| hold.seconds / SECONDS) as f32;
-        painter.rect_filled(area, 0.0, HOLD);
+        let (resting, held, on_resting, on_held) = if self.is_reversible {
+            (REVERSIBLE_HOLD, REVERSIBLE_HELD, INK, BACKGROUND)
+        } else {
+            (HOLD, RED, ON_HOLD, ON_RED)
+        };
+        painter.rect_filled(area, 0.0, resting);
         let filled = area.with_max_x(area.left() + area.width() * share);
-        painter.rect_filled(filled, 0.0, RED);
-        for (part, color) in [(filled, ON_RED), (area.with_min_x(filled.right()), ON_HOLD)] {
+        painter.rect_filled(filled, 0.0, held);
+        for (part, color) in [
+            (filled, on_held),
+            (area.with_min_x(filled.right()), on_resting),
+        ] {
             let part = painter.with_clip_rect(part.intersect(painter.clip_rect()));
             text::draw(&part, left, baseline, label.clone(), color);
         }
         if response.has_focus() {
             painter.rect_stroke(area, 0.0, Stroke::new(2.0, INK), StrokeKind::Inside);
+            let inner = Stroke::new(1.0, BACKGROUND);
+            painter.rect_stroke(area.shrink(2.0), 0.0, inner, StrokeKind::Inside);
         }
     }
 }

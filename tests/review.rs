@@ -20,8 +20,9 @@ use disktree::{
     tree::{Contents, Items, ROOT_ITEM, Tree},
 };
 use eframe::egui::{
-    CentralPanel, Color32, Context, Event, Frame, Id, Key, Modifiers, PointerButton, Pos2,
-    RawInput, Rect, Shape, epaint::ClippedShape, pos2,
+    CentralPanel, Color32, Context, Event, Frame, Id, Key, Modifiers, MouseWheelSource,
+    MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, Shape, TouchPhase, epaint::ClippedShape,
+    pos2, vec2,
 };
 use jiff::Timestamp;
 use tempfile::TempDir;
@@ -36,6 +37,7 @@ struct Session {
     app: App,
     home: PathBuf,
     time: f64,
+    size: Rect,
     shapes: Vec<ClippedShape>,
     _folder: TempDir,
 }
@@ -75,6 +77,7 @@ impl Session {
             app,
             home,
             time: 0.0,
+            size: SIZE,
             shapes: Vec::new(),
             _folder: folder,
         };
@@ -85,8 +88,11 @@ impl Session {
     }
 
     fn with_store(machine: &Arc<FakeMachine>) -> Self {
-        let files = [("notes", 1_000_000_000)];
-        let mut session = Self::scanning(&files);
+        Self::with_store_and(machine, &[("notes", 1_000_000_000)])
+    }
+
+    fn with_store_and(machine: &Arc<FakeMachine>, files: &[(&str, u64)]) -> Self {
+        let mut session = Self::scanning(files);
         session.app = session.app.managing(machine.clone());
         let packages = machine.packages_on_disk().unwrap();
         let packages = packages.iter().map(|name| {
@@ -95,7 +101,7 @@ impl Session {
         });
         let packages: Vec<_> = packages.collect();
         let packages = packages.iter().map(|(path, bytes)| (path.as_str(), *bytes));
-        let files: Vec<_> = files.into_iter().chain(packages).collect();
+        let files: Vec<_> = files.iter().copied().chain(packages).collect();
         let mut items = session.items(&files);
         let measured = Measured::of(&mut items, machine.installed().unwrap());
         let tree = Tree::new(&items, &[]);
@@ -159,7 +165,7 @@ impl Session {
     fn send(&mut self, events: Vec<Event>) {
         self.time += FRAME;
         let input = RawInput {
-            screen_rect: Some(SIZE),
+            screen_rect: Some(self.size),
             time: Some(self.time),
             focused: true,
             events,
@@ -253,6 +259,61 @@ impl Session {
         let found = texts.iter().find(|(text, _)| text.starts_with(wanted));
         let (_, rect) = found.unwrap_or_else(|| panic!("{wanted} isn't shown: {texts:?}"));
         rect.center()
+    }
+
+    fn visible(&self, wanted: &str) -> Option<Rect> {
+        self.shapes.iter().find_map(|clipped| match &clipped.shape {
+            Shape::Text(text) if text.galley.text().starts_with(wanted) => {
+                let rect = Rect::from_min_size(text.pos, text.galley.size());
+                let window = clipped.clip_rect.intersect(self.size);
+                window.expand(1.0).contains_rect(rect).then_some(rect)
+            }
+            _ => None,
+        })
+    }
+
+    fn fill_at(&self, point: Pos2) -> Option<Color32> {
+        let mut shapes = self.shapes.iter().rev();
+        shapes.find_map(|clipped| match &clipped.shape {
+            Shape::Rect(rect) if rect.rect.contains(point) && rect.fill != Color32::TRANSPARENT => {
+                Some(rect.fill)
+            }
+            _ => None,
+        })
+    }
+
+    fn estimate(&self, label: &str) -> Option<String> {
+        let texts = self.texts();
+        let (_, row) = texts.iter().find(|(text, _)| text == label)?;
+        let is_amount = |rect: &Rect| {
+            rect.left() > row.right() && (rect.center().y - row.center().y).abs() < 4.0
+        };
+        let amount = texts.iter().find(|(_, rect)| is_amount(rect));
+        amount.map(|(text, _)| text.clone())
+    }
+
+    fn scroll(&mut self, points: f32) {
+        self.send(vec![
+            Event::PointerMoved(pos2(self.size.center().x, self.size.bottom() - 200.0)),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0.0, points),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        self.wait(1.0);
+    }
+
+    fn focused(&self) -> Rect {
+        let focused = self.ctx.memory(|memory| memory.focused()).unwrap();
+        self.ctx.read_response(focused).unwrap().rect
+    }
+
+    fn strip_top(&self) -> f32 {
+        let strip = self.ctx.read_response(Id::unique("cleanup notice"));
+        strip.unwrap().rect.top()
     }
 
     fn list(&mut self, path: &str) {
@@ -1207,4 +1268,251 @@ fn leftover_files_of_the_store_can_be_collected_alone() {
     session.press(Key::Escape);
     session.send(vec![]);
     assert!(session.shows("Keep the newest 3, free 0 MB"));
+}
+
+const TRASH_FREES: &str = "Emptying the trash frees now";
+const NIX_FREES: &str = "Removing old Nix packages frees now";
+const MOVE_FREES: &str = "Moving to trash frees only after you empty it";
+
+#[test]
+fn estimates_separate_what_frees_now_from_later_and_leave_out_refused_items() {
+    let machine = FakeMachine::with_generations(7);
+    let files = [
+        ("notes", 1_000_000_000),
+        ("gone", 3_000_000_000),
+        (".local/share/Trash/files/old", 2_000_000_000),
+    ];
+    let mut session = Session::with_store_and(&machine, &files);
+    session.click("Add to cleanup list");
+    session.list("notes");
+    session.list("gone");
+    fs::remove_file(session.at("gone")).unwrap();
+    session.review();
+    let amounts = |session: &Session| {
+        [TRASH_FREES, NIX_FREES, MOVE_FREES].map(|label| session.estimate(label))
+    };
+    let some = |amount: &str| Some(amount.to_owned());
+    let before = [some("2.0 GB"), some("7.0 GB"), some("Up to 1.0 GB")];
+    assert_eq!(amounts(&session), before);
+
+    session.act("Hold to move 1 item to trash");
+    assert_eq!(amounts(&session), [some("3.0 GB"), some("7.0 GB"), None]);
+    session.wait_until("the check never ends", |session| {
+        !session.shows("Checking what Nix")
+    });
+
+    session.click("Undo moving 1 item");
+    session.wait_until("undo never ends", |session| !session.app.is_cleaning());
+    assert_eq!(amounts(&session), [some("2.0 GB"), some("7.0 GB"), None]);
+    assert!(session.at("notes").exists());
+    assert!(session.at(TRASH).join("files/old").exists());
+    assert!(machine.commands().is_empty());
+}
+
+#[test]
+fn the_result_and_undo_stay_in_view_on_a_long_review_without_covering_it() {
+    let names: Vec<_> = (10..40).map(|number| format!("file-{number}")).collect();
+    let files = names.iter().map(|name| (name.as_str(), 1_000_000_000));
+    let files: Vec<_> = files.chain([("changed", 500_000_000)]).collect();
+    let mut session = Session::with_files(&files);
+    for (path, _) in &files {
+        session.list(path);
+    }
+    session.size = Rect::from_min_max(Pos2::ZERO, pos2(720.0, 900.0));
+    session.review();
+    fs::write(session.at("changed"), "edited after the review").unwrap();
+    session.scroll(-9_000.0);
+    session.act("Hold to move 31 items to trash");
+    session.wait(1.0);
+
+    for scrolled in [9_000.0, -9_000.0] {
+        session.scroll(scrolled);
+        for wanted in ["Moved 30 items to the trash.", "Undo moving 30 items"] {
+            assert!(session.visible(wanted).is_some(), "{wanted} at {scrolled}");
+        }
+    }
+    assert_eq!(session.estimate(MOVE_FREES), None);
+    assert!(session.shows("Stays where it is. It changed after you reviewed it."));
+    let last = session
+        .visible("Hold to permanently delete 30 items")
+        .unwrap();
+    assert!(last.bottom() < session.strip_top());
+
+    session.click("Show why");
+    session.wait(0.2);
+    let reason = session
+        .visible("It changed after you reviewed it.")
+        .unwrap();
+    assert!(reason.bottom() < session.strip_top());
+
+    session.press(Key::Tab);
+    let mut stops = 0;
+    while session.ctx.memory(|memory| memory.focused()) != Some(Id::unique("undo")) {
+        session.wait(1.0);
+        let focused = session.focused();
+        let is_in_strip = focused.top() >= session.strip_top();
+        assert!(is_in_strip || focused.bottom() <= session.strip_top());
+        assert!(session.size.contains_rect(focused), "{focused:?}");
+        session.press(Key::Tab);
+        stops += 1;
+        assert!(stops < 20, "Undo is never reached");
+    }
+    session.press(Key::Space);
+    session.wait_until("undo never ends", |session| !session.app.is_cleaning());
+    assert!(names.iter().all(|name| session.at(name).exists()));
+}
+
+#[test]
+fn shrinking_the_window_keeps_the_focused_control_in_view() {
+    let names: Vec<_> = (10..40).map(|number| format!("file-{number}")).collect();
+    let files: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), 1_000_000))
+        .collect();
+    let mut session = Session::with_files(&files);
+    for name in &names {
+        session.list(name);
+    }
+    session.review();
+    for _ in 0..15 {
+        session.press(Key::Tab);
+    }
+    session.wait(1.0);
+    session.size = Rect::from_min_max(Pos2::ZERO, pos2(1440.0, 700.0));
+    session.wait(1.0);
+    assert!(session.size.contains_rect(session.focused()));
+}
+
+#[test]
+fn undo_cannot_start_while_another_action_runs() {
+    let machine = FakeMachine::with_generations(7);
+    let mut session = Session::with_store(&machine);
+    session.click("Add to cleanup list");
+    session.list("notes");
+    session.review();
+    session.act("Hold to move 1 item to trash");
+    session.wait_until("the check never ends", |session| {
+        !session.shows("Checking what Nix")
+    });
+    machine.0.lock().unwrap().is_slow = true;
+    session.hold("Hold to permanently remove 2 generations", 1.6);
+    assert!(session.app.is_cleaning());
+    session.click("Undo moving 1 item");
+    for _ in 0..6 {
+        session.press(Key::Tab);
+        session.press(Key::Space);
+        session.press(Key::Enter);
+    }
+    assert!(session.app.is_cleaning());
+    assert!(session.shows("Removing 2 generations."));
+    machine.0.lock().unwrap().is_slow = false;
+    session.wait_until("the action never ends", |session| {
+        !session.app.is_cleaning()
+    });
+    assert!(!session.at("notes").exists());
+    assert_eq!(machine.commands(), [REMOVE_FIRST_TWO, COLLECT]);
+}
+
+#[test]
+fn only_permanent_actions_on_the_review_are_red() {
+    let red = Color32::from_rgb(0xff, 0x4a, 0x3d);
+    let machine = FakeMachine::with_generations(7);
+    let files = [
+        ("notes", 1_000_000_000),
+        (".local/share/Trash/files/old", 2_000_000_000),
+    ];
+    let mut session = Session::with_store_and(&machine, &files);
+    session.click("Add to cleanup list");
+    session.list("notes");
+    session.review();
+    for (button, held) in [
+        ("Hold to move 1 item", INK),
+        ("Hold to permanently delete 1 item", red),
+        ("Hold to permanently remove 2 generations", red),
+    ] {
+        let position = session.position_of(button);
+        session.pointer(position, true);
+        session.wait(1.2);
+        assert_eq!(session.fill_at(position), Some(held), "{button}");
+        session.pointer(position, false);
+        session.wait(0.1);
+        assert_ne!(session.fill_at(position), Some(held), "{button}");
+    }
+    assert!(!session.app.is_cleaning());
+}
+
+#[test]
+fn trash_that_could_not_be_emptied_leaves_the_estimate_until_the_review_reopens() {
+    let mut session = Session::with_files(&[
+        (".local/share/Trash/files/film", 5_000_000_000),
+        (".local/share/Trash/files/report", 2_000_000_000),
+    ]);
+    session.click("Review trash");
+    session.wait_until("the check never ends", |session| {
+        session.shows("Hold to permanently delete 2 items")
+    });
+    assert_eq!(session.estimate(TRASH_FREES).unwrap(), "7.0 GB");
+    let report = session.at(TRASH).join("files/report");
+    fs::write(&report, "edited after the review").unwrap();
+    session.act("Hold to permanently delete 2 items");
+    assert_eq!(session.estimate(TRASH_FREES), None);
+    session.hold("Hold to permanently delete 0 items", 1.6);
+    assert!(!session.app.is_cleaning() && report.exists());
+
+    session.press(Key::Escape);
+    session.send(vec![]);
+    session.click("Review trash");
+    session.wait_until("the check never ends", |session| {
+        session.shows("Hold to permanently delete 1 item")
+    });
+    assert_eq!(session.estimate(TRASH_FREES).unwrap(), "2.0 GB");
+    session.act("Hold to permanently delete 1 item");
+    assert!(!report.exists());
+}
+
+#[test]
+fn a_failed_move_says_how_to_try_again() {
+    let mut session = Session::with_files(&[
+        ("letter", 1_000_000_000),
+        (".local/share/Trash/info/old.trashinfo", 1_000),
+    ]);
+    session.list("letter");
+    session.review();
+    let records = session.at(TRASH).join("info");
+    fs::set_permissions(&records, fs::Permissions::from_mode(0o500)).unwrap();
+    session.act("Hold to move 1 item to trash");
+    fs::set_permissions(&records, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(session.at("letter").exists());
+    assert!(session.shows("Reopen the review to try again."));
+    session.press(Key::Escape);
+    session.send(vec![]);
+    session.review();
+    session.act("Hold to move 1 item to trash");
+    assert!(!session.at("letter").exists());
+}
+
+#[test]
+fn small_windows_still_show_the_reasons_and_keep_estimates_apart() {
+    let mut session = Session::with_files(&[("film", 101_000_000_000), ("letter", 1_000_000_000)]);
+    session.list("film");
+    session.list("letter");
+    session.review();
+    session.size = Rect::from_min_max(Pos2::ZERO, pos2(340.0, 900.0));
+    session.wait(0.5);
+    let texts = session.texts();
+    let area = |wanted: &str| texts.iter().find(|(text, _)| text.starts_with(wanted));
+    let (_, label) = area(MOVE_FREES).unwrap();
+    let (_, amount) = area("Up to 102 GB").unwrap();
+    assert!(label.right() < amount.left(), "{label:?} {amount:?}");
+
+    session.size = SIZE;
+    session.wait(0.5);
+    fs::write(session.at("letter"), "edited after the review").unwrap();
+    session.act("Hold to move 2 items to trash");
+    session.size = Rect::from_min_max(Pos2::ZERO, pos2(720.0, 440.0));
+    session.wait(0.5);
+    session.click("Show why");
+    session.wait(0.5);
+    let reason = session.visible("It changed after you reviewed it.");
+    assert!(reason.unwrap().bottom() < session.strip_top());
 }
