@@ -63,19 +63,30 @@ pub enum Action {
 #[derive(Clone, Default)]
 pub struct History {
     pub moves: Vec<Move>,
+    restored: Vec<(String, String)>,
     pub undoable: Vec<Vec<Trashed>>,
     pub partly_removed: HashSet<PathBuf>,
     pub holdings: Option<Result<Arc<Holdings>, String>>,
 }
 
 impl History {
-    pub fn applied_to(&self, scanned: &Arc<Findings>, home: &Home) -> Arc<Findings> {
-        if self.moves.is_empty() && self.holdings.is_none() {
+    pub fn new_scan(&mut self) {
+        *self = Self {
+            undoable: std::mem::take(&mut self.undoable),
+            ..Self::default()
+        };
+    }
+
+    fn applied_to(&self, scanned: &Arc<Findings>, home: &Home) -> Arc<Findings> {
+        if self.moves.is_empty() && self.restored.is_empty() && self.holdings.is_none() {
             return scanned.clone();
         }
-        let trash = home.folder.join(TRASH);
-        let trash = trash.to_string_lossy();
-        Arc::new(scanned.after(&self.moves, &trash, self.holdings.as_ref()))
+        Arc::new(scanned.after(
+            &self.moves,
+            &self.restored,
+            &home.folder,
+            self.holdings.as_ref(),
+        ))
     }
 }
 
@@ -333,9 +344,22 @@ impl Work<'_> {
                 .insert(item.path_in_trash(&self.home.folder));
             let from = item.original.to_string_lossy();
             let name = item.name.to_string_lossy();
-            self.history.moves.retain(|moved| {
-                moved.from != from || moved.name_in_trash.as_deref() != Some(&*name)
-            });
+            let moves = &mut self.history.moves;
+            if let Some(index) = moves.iter().position(|moved| {
+                moved.from == from && moved.name_in_trash.as_deref() == Some(&*name)
+            }) {
+                moves.remove(index);
+            } else {
+                let trash = self.home.folder.join(TRASH);
+                let trash = trash.to_string_lossy();
+                self.history
+                    .restored
+                    .push((format!("{trash}/files/{name}"), from.into_owned()));
+                moves.push(Move {
+                    from: format!("{trash}/info/{name}.trashinfo"),
+                    name_in_trash: None,
+                });
+            }
         }
         let text = match (restored.len(), left.len()) {
             (_, 0) => "Everything from that move is back where it was.".to_owned(),

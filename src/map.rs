@@ -63,6 +63,7 @@ struct Pointed {
 }
 
 pub struct Map {
+    pub kind: Option<Kind>,
     focus: NodeId,
     selected: Option<NodeId>,
     pointed: Option<Pointed>,
@@ -77,6 +78,7 @@ impl Map {
         let layout = Layout::default();
         let transition = Transition::still(&layout);
         Self {
+            kind: None,
             focus,
             selected: None,
             pointed: None,
@@ -186,7 +188,8 @@ impl Map {
                 name: tree.title(node),
                 rect,
                 moving,
-                is_dimmed: highlight.is_some_and(|highlight| !highlight.covers(tree, node)),
+                is_dimmed: self.kind.is_some_and(|kind| tree.node(node).kind != kind)
+                    || highlight.is_some_and(|highlight| !highlight.covers(tree, node)),
                 is_listed: !frame.cell.open && list.covers(tree, node),
             };
             block.paint(&frame, stripes, origin);
@@ -252,6 +255,9 @@ impl Map {
     }
 
     fn read_keys(&self, ui: &Ui, tree: &Tree, id: Id) -> Option<Request> {
+        if ui.ctx().text_edit_focused() {
+            return None;
+        }
         let focused = ui.memory(|memory| memory.focused());
         let pressed = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
         if pressed(Key::Backspace) || pressed(Key::Escape) {
@@ -454,7 +460,7 @@ impl Block<'_> {
             return;
         }
         if self.is_listed {
-            let edge = Stroke::new(1.0, kind_color(self.node.kind));
+            let edge = Stroke::new(1.0, self.color(MID));
             self.fill(self.painter, self.rect, SURFACE, edge);
             return;
         }

@@ -130,11 +130,12 @@ fn main() -> eframe::Result {
             Ok(Box::new(Drive {
                 scanned: scanner.is_some(),
                 app: match scanner {
-                    Some(program) => App::scanning(ctx, |notify| {
+                    Some(program) => App::scanning(ctx, move |previous, notify| {
                         Scan::start(
-                            Command::new(program),
+                            Command::new(&program),
                             Store::of_user(),
                             Installed::read,
+                            previous,
                             notify,
                         )
                     }),

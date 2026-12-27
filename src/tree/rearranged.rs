@@ -1,7 +1,11 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, path::Path};
 
-use super::{Contents, Items, NO_PARENT, NodeId, ROOT_ITEM, Tree, starts_with_step};
-use crate::reclaim::Reclaim;
+use super::{Children, Contents, Items, NO_PARENT, NodeId, ROOT_ITEM, Tree, starts_with_step};
+use crate::{
+    cleanup::TRASH,
+    kinds,
+    reclaim::{self, Reclaim},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Move {
@@ -31,9 +35,18 @@ impl Renumbering {
 }
 
 impl Tree {
-    pub fn after(&self, moves: &[Move], trash: &str) -> (Self, Renumbering) {
+    pub fn after(
+        &self,
+        moves: &[Move],
+        restored: &[(String, String)],
+        home: &Path,
+    ) -> (Self, Renumbering) {
         let (mut items, mut nodes) = self.to_items();
-        let files = format!("{trash}/files");
+        if !restored.is_empty() {
+            restore(&mut items, &mut nodes, restored);
+        }
+        let files = home.join(TRASH).join("files");
+        let files = files.to_string_lossy();
         let (moved, mut folder, missing) = {
             let contents = Contents::new(&items);
             let moved = items_at(&contents, moves);
@@ -64,7 +77,16 @@ impl Tree {
                 None => items.place(item, NO_PARENT, ""),
             }
         }
-        let (tree, sources) = Self::with_sources(&Contents::new(&items), &[], &[]);
+        let contents = Contents::new(&items);
+        let (tree, sources) = if restored.is_empty() {
+            Self::with_sources(&contents, &[], &[])
+        } else {
+            Self::with_sources(
+                &contents,
+                &kinds::find(&contents, home),
+                &reclaim::find(&contents, home),
+            )
+        };
         let origins: Vec<_> = sources.iter().map(|&item| nodes[item as usize]).collect();
         let mut places = vec![None; self.node_count()];
         for (place, origin) in (0..).map(NodeId).zip(&origins) {
@@ -105,6 +127,47 @@ impl Tree {
             entry.reclaim = node.reclaim;
         }
         (items, nodes)
+    }
+}
+
+fn restore(items: &mut Items, nodes: &mut Vec<Option<NodeId>>, restored: &[(String, String)]) {
+    let children = Children::new(&items.list);
+    let original_count = items.list.len();
+    let child = |items: &Items, parent: u32, step: &str| {
+        if parent as usize >= original_count {
+            return None;
+        }
+        children
+            .of(parent)
+            .iter()
+            .copied()
+            .find(|&id| items.list[id as usize].parent == parent && items.name(id) == step)
+    };
+    let mut placed = HashMap::new();
+    for (source, destination) in restored {
+        let find = |parent, step| child(items, parent, step);
+        let Some(item) = source.split('/').skip(1).try_fold(ROOT_ITEM, find) else {
+            continue;
+        };
+        let (folder, name) = destination.rsplit_once('/').unwrap();
+        let mut parent = ROOT_ITEM;
+        for step in folder.split('/').skip(1) {
+            parent = *placed.entry((parent, step)).or_insert_with(|| {
+                child(items, parent, step).unwrap_or_else(|| {
+                    nodes.push(None);
+                    items.add(parent, step, 0)
+                })
+            });
+        }
+        items.place(item, parent, name);
+        placed.insert((parent, name), item);
+        let mut inside = vec![item];
+        while let Some(id) = inside.pop() {
+            let entry = &mut items.list[id as usize];
+            entry.kind = None;
+            entry.reclaim = None;
+            inside.extend(children.of(id));
+        }
     }
 }
 
@@ -168,7 +231,7 @@ mod tests {
         let before = tree();
         let target = moved("/home/user/app/target", Some("target"));
         let film = moved("/home/user/film", Some("film.2"));
-        let (after, renumbering) = before.after(&[target, film], TRASH);
+        let (after, renumbering) = before.after(&[target, film], &[], Path::new("/home/user"));
         assert_eq!(sizes(&after, "/"), sizes(&before, "/"));
         assert_eq!(sizes(&after, "/home/user/app/target"), None);
         assert_eq!(sizes(&after, "/home/user/app"), Some((10, 10)));
@@ -192,12 +255,50 @@ mod tests {
     }
 
     #[test]
+    fn undoing_a_folder_then_its_contents_after_a_scan_restores_one_folder() {
+        let mut items = Items::default();
+        let home = items.add(ROOT_ITEM, "home", 0);
+        let user = items.add(home, "user", 0);
+        items.add(user, "notes", 10);
+        let local = items.add(user, ".local", 0);
+        let share = items.add(local, "share", 0);
+        let trash = items.add(share, "Trash", 0);
+        let files = items.add(trash, "files", 0);
+        let tern = items.add(files, "tern", 0);
+        items.add(tern, "source", 20);
+        items.add(files, "output", 30);
+        let before = Tree::new(&items, &[]);
+        let destination = "/home/user/Projects/tern";
+        let restored = [
+            (format!("{TRASH}/files/tern"), destination.to_owned()),
+            (
+                format!("{TRASH}/files/output"),
+                format!("{destination}/output"),
+            ),
+        ];
+        let (after, _) = before.after(&[], &restored, Path::new("/home/user"));
+        assert_eq!(sizes(&after, destination), Some((50, 50)));
+        assert_eq!(
+            sizes(&after, &format!("{destination}/source")),
+            Some((20, 20))
+        );
+        assert_eq!(
+            sizes(&after, &format!("{destination}/output")),
+            Some((30, 30))
+        );
+    }
+
+    #[test]
     fn removed_items_leave_the_total_and_an_undone_move_leaves_no_trace() {
         let before = tree();
-        let (after, _) = before.after(&[moved("/home/user/film", None)], TRASH);
+        let (after, _) = before.after(
+            &[moved("/home/user/film", None)],
+            &[],
+            Path::new("/home/user"),
+        );
         assert_eq!(sizes(&after, "/"), Some((105, 105)));
         assert_eq!(after.find(TRASH), None);
-        let (undone, _) = before.after(&[], TRASH);
+        let (undone, _) = before.after(&[], &[], Path::new("/home/user"));
         let (mut packed, mut expected) = (Vec::new(), Vec::new());
         undone.pack(&mut packed);
         before.pack(&mut expected);

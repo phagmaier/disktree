@@ -18,7 +18,7 @@ fn main() {
     let paths: Vec<_> = arguments.collect();
 
     let started = Instant::now();
-    let scan = Scan::start(command, Store::of_user(), Installed::read, || {});
+    let scan = Scan::start(command, Store::of_user(), Installed::read, None, || {});
     let mut last = None;
     while last
         .as_ref()

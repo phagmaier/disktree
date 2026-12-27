@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use crate::{
     changes::Comparison,
@@ -16,10 +16,11 @@ impl Findings {
     pub fn after(
         &self,
         moves: &[Move],
-        trash: &str,
+        restored: &[(String, String)],
+        home: &Path,
         holdings: Option<&Result<Arc<Holdings>, String>>,
     ) -> Self {
-        let (mut tree, renumbering) = self.tree.after(moves, trash);
+        let (mut tree, renumbering) = self.tree.after(moves, restored, home);
         let comparison = match &self.comparison {
             Comparison::Pending => Comparison::Pending,
             Comparison::Missing => Comparison::Missing,

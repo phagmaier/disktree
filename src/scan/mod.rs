@@ -14,7 +14,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -82,15 +82,25 @@ pub struct Scan {
 }
 
 impl Scan {
-    pub fn installed(notify: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn installed(
+        previous: Option<Arc<Tree>>,
+        notify: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let store = Store::of_user();
-        Self::start(Command::new(SCANNER), store, Installed::read, notify)
+        Self::start(
+            Command::new(SCANNER),
+            store,
+            Installed::read,
+            previous,
+            notify,
+        )
     }
 
     pub fn start(
         command: Command,
         store: Store,
         installed: fn() -> InstalledPackages,
+        previous: Option<Arc<Tree>>,
         notify: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (writer, updates) = latest();
@@ -105,7 +115,11 @@ impl Scan {
             mounts: host::mounts().unwrap_or_default(),
             store,
             started: to_the_second(Timestamp::now()),
-            shown: None,
+            shown: previous.map(|tree| Shown {
+                tree,
+                taken: None,
+                limits: None,
+            }),
             unusable: None,
         };
         thread::spawn(move || worker.run(command, installed));
@@ -169,7 +183,7 @@ struct Worker {
 
 struct Shown {
     tree: Arc<Tree>,
-    taken: Timestamp,
+    taken: Option<Timestamp>,
     limits: Option<Limits>,
 }
 
@@ -208,23 +222,26 @@ impl Received {
 
 impl Worker {
     fn run(mut self, command: Command, installed: fn() -> InstalledPackages) {
-        self.send_partial(&Items::default(), None, None);
-        match self.store.load(self.started) {
-            Ok(Some(Saved {
-                tree,
-                taken,
-                limits,
-            })) => {
-                let shown = Shown {
-                    tree: Arc::new(tree),
+        if self.shown.is_none() {
+            self.send_partial(&Items::default(), None, None);
+            match self.store.load(self.started) {
+                Ok(Some(Saved {
+                    tree,
                     taken,
                     limits,
-                };
-                self.send(self.refreshing(&shown, None, None));
-                self.shown = Some(shown);
+                })) => {
+                    self.shown = Some(Shown {
+                        tree: Arc::new(tree),
+                        taken: Some(taken),
+                        limits,
+                    });
+                }
+                Ok(None) => {}
+                Err(unusable) => self.unusable = Some(unusable),
             }
-            Ok(None) => {}
-            Err(unusable) => self.unusable = Some(unusable),
+        }
+        if let Some(shown) = &self.shown {
+            self.send(self.refreshing(shown, None, None));
         }
         let installed = thread::spawn(installed);
         let found = match self.full_scan(command) {
@@ -232,7 +249,12 @@ impl Worker {
             Err(_) if self.stop.load(Ordering::Relaxed) => None,
             Err(reason) => self.limited_scan(reason),
         };
-        if let Some(found) = found {
+        let installed = installed
+            .join()
+            .unwrap_or_else(|_| Err("Nix's records couldn't be read.".to_owned()));
+        if let Some(found) = found
+            && !self.stop.load(Ordering::Relaxed)
+        {
             self.finish(found, installed);
         }
     }
@@ -240,7 +262,7 @@ impl Worker {
     fn refreshing(&self, shown: &Shown, share: Option<f32>, notice: Option<String>) -> Update {
         Update {
             tree: shown.tree.clone(),
-            saved_on: Some(shown.taken),
+            saved_on: shown.taken,
             usage: self.usage(),
             progress: Progress::Scanning { share },
             limits: shown.limits.clone(),
@@ -266,18 +288,14 @@ impl Worker {
         });
     }
 
-    fn finish(&self, found: Found, installed: JoinHandle<InstalledPackages>) {
+    fn finish(&self, found: Found, installed: InstalledPackages) {
         let Found {
             mut items,
             usage,
             limits,
         } = found;
-        let measured = has_store(&items).then(|| {
-            let installed = installed
-                .join()
-                .unwrap_or_else(|_| Err("Nix's records couldn't be read.".to_owned()));
-            installed.map(|installed| Measured::of(&mut items, installed))
-        });
+        let measured = has_store(&items)
+            .then(|| installed.map(|installed| Measured::of(&mut items, installed)));
         let tree = self.tree(&items);
         drop(items);
         let nix = match measured {

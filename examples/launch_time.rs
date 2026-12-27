@@ -49,11 +49,12 @@ fn main() -> eframe::Result {
         APP_ID,
         window_options(),
         Box::new(move |creation| {
-            let app = App::scanning(&creation.egui_ctx, |notify| {
+            let app = App::scanning(&creation.egui_ctx, move |previous, notify| {
                 Scan::start(
-                    Command::new(scanner),
+                    Command::new(&scanner),
                     Store::of_user(),
                     Installed::read,
+                    previous,
                     notify,
                 )
             });

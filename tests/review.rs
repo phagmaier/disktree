@@ -16,7 +16,7 @@ use disktree::{
     motion::Motion,
     nix::{Installed, InstalledGeneration, Machine, Measured, Nix, Packages},
     reclaim,
-    scan::{Progress, Scan, Store, Update, Usage},
+    scan::{Limits, Progress, Scan, Store, Update, Usage},
     tree::{Contents, Items, ROOT_ITEM, Tree},
 };
 use eframe::egui::{
@@ -59,11 +59,11 @@ impl Session {
             fs::write(path, "contents").unwrap();
         }
         let ctx = Context::default();
-        let start = |_| {
+        let start = |previous, _| {
             let mut idle = Command::new("sleep");
             idle.arg("985.5");
             let nothing_saved = Store::in_folder("/dev/null/disktree".into());
-            let scan = Scan::start(idle, nothing_saved, || Err(String::new()), || {});
+            let scan = Scan::start(idle, nothing_saved, || Err(String::new()), previous, || {});
             scan.wait();
             scan
         };
@@ -490,6 +490,74 @@ fn the_review_names_even_the_smallest_item_before_emptying_the_trash() {
     assert!(row.bottom() < session.position_of("Hold to permanently delete").y);
 }
 #[test]
+fn refresh_keeps_the_queue_and_undo_but_not_old_moves_at_reused_paths() {
+    let mut session = Session::with_files(&[
+        ("Films/long", 9_000_000_000),
+        ("letter", 3_000_000_000),
+        ("notes", 1_000_000_000),
+    ]);
+    session.list("Films/long");
+    session.list("letter");
+    session.review();
+    session.act("Hold to move 2 items");
+    session.press(Key::Escape);
+    session.send(vec![]);
+    session.list("notes");
+    session.click("Refresh");
+    session.click("Refresh");
+    assert!(!session.app.is_scanned());
+    assert_eq!(session.app.cleanup_paths(), [session.shown("notes")]);
+    session.review();
+    assert!(session.shows("Ready when this scan finishes."));
+    session.click("Refresh");
+    session.hold("Hold to move 1 item", 1.7);
+    assert!(session.at("notes").exists());
+    fs::write(session.at("letter"), "replacement").unwrap();
+    let files = [
+        ("letter", 5_000_000_000),
+        ("notes", 2_000_000_000),
+        (".local/share/Trash/files/long", 9_000_000_000),
+        (".local/share/Trash/files/letter", 3_000_000_000),
+        (".local/share/Trash/info/long.trashinfo", 1_000_000),
+    ];
+    session.app.show_update(Update {
+        limits: Some(Limits {
+            reason: "The disk scanner isn't installed.".into(),
+            unreadable_bytes: None,
+            unreadable_folders: 1,
+        }),
+        ..session.found(&files, Progress::Finished)
+    });
+    session.wait(0.1);
+    session.wait_until("review did not recheck", |s| {
+        !s.shows("Checking these items")
+    });
+    assert!(session.shows("Limited scan."));
+    assert!(session.shows("2.0 GB"));
+    session.click("Refresh");
+    assert!(session.app.is_scanned());
+    session.click("Undo moving 2 items");
+    session.wait_until("undo never ends", |s| !s.app.is_cleaning());
+    assert_eq!(
+        fs::read_to_string(session.at("letter")).unwrap(),
+        "replacement"
+    );
+    assert!(session.at("Films/long").exists());
+    session.press(Key::Escape);
+    session.send(vec![]);
+    assert_eq!(session.app.cleanup_paths(), [session.shown("notes")]);
+    session.click("notes");
+    session.click("Remove from cleanup list");
+    assert!(session.shows("Review trash, 3.0 GB"));
+    for (path, size) in [("letter", "5.0 GB"), ("Films/long", "9.0 GB")] {
+        session.app.reveal(&session.shown(path));
+        session.wait(0.1);
+        assert_eq!(session.app.selected_item(), Some(session.shown(path)));
+        assert!(session.shows(&format!("{size} on disk")));
+    }
+}
+
+#[test]
 fn nothing_can_be_removed_until_the_scan_finishes() {
     let files = [("letter", 3_000_000_000), ("notes", 1_000_000_000)];
     let mut session = Session::scanning(&files);
@@ -539,7 +607,7 @@ fn holding_anything_outside_the_review_screen_never_starts_an_action() {
             assert!(session.at(path).exists(), "{path} after stop {stop}");
         }
     }
-    let (header, folders, map, tabs, rows, detail) = (1, 1, 1, 4, 3, 1);
+    let (header, folders, map, tabs, rows, detail) = (7, 1, 1, 4, 3, 1);
     assert_eq!(names.len(), header + folders + map + tabs + rows + detail);
 }
 

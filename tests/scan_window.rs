@@ -1,7 +1,10 @@
 use std::{
     fs,
     process::Command,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -13,7 +16,10 @@ use disktree::{
     scan::{Limits, Progress, Scan, Store, Update, Usage},
     tree::{Items, Kind, ROOT_ITEM, Tree},
 };
-use eframe::egui::{CentralPanel, Context, Frame, Id, RawInput, Rect, Shape, pos2};
+use disktree_scanner::protocol::{Message, Subvolume, TOP_LEVEL};
+use eframe::egui::{
+    CentralPanel, Context, Event, Frame, Id, Modifiers, PointerButton, RawInput, Rect, Shape, pos2,
+};
 
 fn shown_text(app: &mut App, ctx: &Context) -> String {
     let texts = shown_texts(app, ctx, 1440.0);
@@ -87,7 +93,7 @@ fn nothing_saved() -> Store {
 #[test]
 fn without_the_scanner_the_window_says_what_it_cannot_see() {
     let ctx = Context::default();
-    let mut app = App::scanning(&ctx, |_| idle_scan());
+    let mut app = App::scanning(&ctx, |_, _| idle_scan());
     let limits = Limits {
         reason: "The disk scanner isn't installed.".into(),
         unreadable_folders: 37,
@@ -135,7 +141,7 @@ fn a_scanner_that_fails_midway_starts_the_limited_scan() {
 }
 
 fn fallback_reason(command: Command) -> String {
-    let scan = Scan::start(command, nothing_saved(), no_packages, || {});
+    let scan = Scan::start(command, nothing_saved(), no_packages, None, || {});
     std::iter::from_fn(|| scan.wait())
         .find_map(|update| update.limits)
         .unwrap()
@@ -145,7 +151,7 @@ fn fallback_reason(command: Command) -> String {
 #[test]
 fn new_results_keep_the_open_folder_or_its_nearest_surviving_parent() {
     let ctx = Context::default();
-    let mut app = App::scanning(&ctx, |_| idle_scan());
+    let mut app = App::scanning(&ctx, |_, _| idle_scan());
     app.show_update(update(&["srv", "var"], Progress::Finished, None));
     app.zoom_to("/var", 0.0);
     app.show_update(update(
@@ -164,7 +170,7 @@ fn new_results_keep_the_open_folder_or_its_nearest_surviving_parent() {
 fn idle_scan() -> Scan {
     let mut command = Command::new("sleep");
     command.arg("987.25");
-    let scan = Scan::start(command, nothing_saved(), no_packages, || {});
+    let scan = Scan::start(command, nothing_saved(), no_packages, None, || {});
     scan.wait();
     scan
 }
@@ -180,7 +186,7 @@ fn is_running(argument: &str) -> bool {
 fn closing_the_window_stops_the_scanner() {
     let mut command = Command::new("sleep");
     command.arg("986.75");
-    let scan = Scan::start(command, nothing_saved(), no_packages, || {});
+    let scan = Scan::start(command, nothing_saved(), no_packages, None, || {});
     let deadline = Instant::now() + Duration::from_secs(5);
     while !is_running("986.75") {
         assert!(Instant::now() < deadline, "the scanner never started");
@@ -191,9 +197,89 @@ fn closing_the_window_stops_the_scanner() {
 }
 
 #[test]
+fn refresh_runs_one_worker_keeps_the_map_and_stops_on_close() {
+    let ctx = Context::default();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let count = starts.clone();
+    let mut plan = Vec::new();
+    Message::Plan(vec![Subvolume {
+        id: TOP_LEVEL,
+        place: None,
+        leaves: vec![0, 1],
+    }])
+    .write(&mut plan)
+    .unwrap();
+    Message::Leaf {
+        id: 0,
+        records: Vec::new(),
+    }
+    .write(&mut plan)
+    .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let messages = folder.path().join("plan");
+    fs::write(&messages, plan).unwrap();
+    let mut app = App::scanning(&ctx, move |previous, notify| {
+        if count.fetch_add(1, Ordering::Relaxed) == 0 {
+            return idle_scan();
+        }
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg("cat \"$0\"; exec sleep 983.25")
+            .arg(&messages);
+        Scan::start(command, nothing_saved(), no_packages, previous, notify)
+    })
+    .with_motion(disktree::motion::Motion::reduced());
+    app.show_update(update(&["srv", "var"], Progress::Finished, None));
+    app.zoom_to("/var", 0.0);
+    app.reveal("/var/file");
+    let click_refresh = |app: &mut App| {
+        let pos = shown_texts(app, &ctx, 720.0)
+            .into_iter()
+            .find(|(text, _)| text == "Refresh")
+            .unwrap()
+            .1
+            .center();
+        for pressed in [true, false] {
+            let input = RawInput {
+                events: vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                CentralPanel::default()
+                    .frame(Frame::NONE)
+                    .show(ui, |ui| app.draw(ui));
+            })
+            .drop_without_applying_deltas();
+        }
+    };
+    click_refresh(&mut app);
+    click_refresh(&mut app);
+    assert_eq!(starts.load(Ordering::Relaxed), 2);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !shown_text(&mut app, &ctx).contains("Refreshing 50%") {
+        assert!(Instant::now() < deadline, "no progress");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(is_running("983.25"));
+    assert_eq!(app.open_folder(), "/var");
+    assert_eq!(app.selected_item().as_deref(), Some("/var/file"));
+    drop(app);
+    assert!(!is_running("983.25"));
+}
+
+#[test]
 fn a_refresh_leaves_the_users_place_alone() {
     let ctx = Context::default();
-    let mut app = App::scanning(&ctx, |_| idle_scan());
+    let mut app = App::scanning(&ctx, |_, _| idle_scan());
     let saved = update(&["srv", "var"], Progress::Scanning { share: None }, None);
     let tree = saved.tree.clone();
     let saved_on = Some("2020-12-19T12:00:00Z".parse().unwrap());
@@ -215,7 +301,7 @@ fn a_refresh_leaves_the_users_place_alone() {
 #[test]
 fn a_refresh_keeps_the_selection_or_its_nearest_surviving_parent() {
     let ctx = Context::default();
-    let mut app = App::scanning(&ctx, |_| idle_scan());
+    let mut app = App::scanning(&ctx, |_, _| idle_scan());
     let finished = |folders: &[&str]| update(folders, Progress::Finished, None);
     app.show_update(finished(&["srv", "var"]));
     shown_text(&mut app, &ctx);
@@ -259,7 +345,7 @@ fn a_nearly_full_disk_shows_megabytes_and_the_used_percentage() {
 #[test]
 fn header_text_never_overlaps_or_leaves_the_window() {
     let ctx = Context::default();
-    let mut app = App::scanning(&ctx, |_| idle_scan());
+    let mut app = App::scanning(&ctx, |_, _| idle_scan());
     app.show_update(Update {
         saved_on: Some("2020-12-19T12:00:00Z".parse().unwrap()),
         notice: Some("The previous scan could not be saved. ".repeat(4)),
@@ -316,7 +402,7 @@ fn a_long_selection_and_wrapped_notices_leave_room_for_the_map_and_list() {
 #[test]
 fn selecting_during_the_first_scan_keeps_the_view_there() {
     let ctx = Context::default();
-    let mut app = App::scanning(&ctx, |_| idle_scan());
+    let mut app = App::scanning(&ctx, |_, _| idle_scan());
     let scanning = |folders: &[&str]| update(folders, Progress::Scanning { share: None }, None);
     app.show_update(scanning(&["srv", "var"]));
     shown_text(&mut app, &ctx);
@@ -331,7 +417,7 @@ fn selecting_during_the_first_scan_keeps_the_view_there() {
 #[test]
 fn the_changed_tab_says_why_it_is_empty_until_there_is_a_comparison() {
     let ctx = Context::default();
-    let mut app = App::scanning(&ctx, |_| idle_scan());
+    let mut app = App::scanning(&ctx, |_, _| idle_scan());
     app.show_update(update(&["srv"], Progress::Scanning { share: None }, None));
     shown_text(&mut app, &ctx);
     app.show_changed(0.0);
@@ -370,7 +456,7 @@ fn the_changed_tab_says_why_it_is_empty_until_there_is_a_comparison() {
 #[test]
 fn the_reclaim_tab_says_whether_an_empty_list_is_final() {
     let ctx = Context::default();
-    let mut app = App::scanning(&ctx, |_| idle_scan());
+    let mut app = App::scanning(&ctx, |_, _| idle_scan());
     app.show_update(update(&["srv"], Progress::Scanning { share: None }, None));
     shown_text(&mut app, &ctx);
     app.show_reclaim(0.0);
@@ -384,7 +470,7 @@ fn the_reclaim_tab_says_whether_an_empty_list_is_final() {
 #[test]
 fn the_nix_tab_says_why_it_is_empty() {
     let ctx = Context::default();
-    let mut app = App::scanning(&ctx, |_| idle_scan());
+    let mut app = App::scanning(&ctx, |_, _| idle_scan());
     app.show_update(update(&["srv"], Progress::Scanning { share: None }, None));
     shown_text(&mut app, &ctx);
     app.show_nix(0.0);

@@ -18,7 +18,7 @@ const PROJECTS_HEADER: Pos2 = pos2(850.0, 189.0);
 const HADES_FILE: Pos2 = pos2(200.0, 400.0);
 const WHOLE_DISK: Pos2 = pos2(60.0, 153.0);
 const WIDE: [f32; 2] = [1440.0, 900.0];
-const STOPS_BEFORE_MAP: usize = 1 + 2;
+const STOPS_BEFORE_MAP: usize = 1 + 5 + 2;
 const STOPS_BEFORE_ROWS: usize = STOPS_BEFORE_MAP + 1 + 4;
 const DIM: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x32);
 const INK: Color32 = Color32::from_rgb(0xe8, 0xe6, 0xe1);
@@ -367,6 +367,25 @@ fn a_saved_scan_keeps_the_map_and_complete_rows_visible_across_the_breakpoint() 
                 .bottom()
                 < map.top()
         );
+        let status = session.position_of("From 19 Dec 2020, refreshing 40%");
+        let refresh = session.position_of("Refresh");
+        assert!(status.right() < refresh.left() && refresh.bottom() < map.top());
+        let line = session
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Rect(rect)
+                    if rect.fill == INK
+                        && rect.rect.height() == 2.0
+                        && (rect.rect.left() - status.left()).abs() <= 1.0 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("progress below the scan status");
+        assert!((line.width() - status.width() * 0.4).abs() < 1.0);
+        assert!(line.top() > status.bottom());
         assert!(map.height() > 180.0 && map.width() > 500.0);
         assert!(details.bottom() <= 900.0 && details.right() <= width);
         assert!(rows >= 2);
@@ -384,8 +403,9 @@ fn the_split_moves_by_keyboard_and_pointer_without_losing_either_pane() {
     let mut session = Session::with([720.0, 900.0], Motion::reduced());
     let before = session.bounds("map");
     let rows = session.complete_rows();
-    session.press(Key::Tab);
-    session.press(Key::Tab);
+    for _ in 0..STOPS_BEFORE_MAP - 1 {
+        session.press(Key::Tab);
+    }
     let divider = session.bounds("divider");
     assert!(
         session
@@ -624,10 +644,150 @@ fn the_changed_tab_shows_the_whole_disk_and_greys_out_unrelated_blocks() {
     session.click(largest);
     session.settle();
     assert!(session.dimmed_blocks().is_empty());
+    assert_eq!(session.app.open_folder(), HOME);
+    session.click(session.position_of("Changed").center());
     assert_eq!(
         session.app.open_folder(),
         "/home/phagmaier/.local/share/Steam"
     );
+}
+
+#[test]
+fn each_tab_keeps_its_selection_and_follows_a_missing_project_while_away() {
+    let mut session = Session::with(WIDE, Motion::reduced());
+    let project = format!("{HOME}/Projects/tern");
+    let selected = format!("{project}/target");
+    session.app.zoom_to(&project, 0.0);
+    session.settle();
+    session.app.reveal(&selected);
+    session.click(session.position_of("Changed").center());
+    session.settle();
+    assert_eq!(session.selected(), None);
+    session.app.reveal("/var");
+    let changed = session.selected().unwrap();
+    session.click(session.position_of("Largest").center());
+    assert_eq!(session.app.open_folder(), project);
+    assert_eq!(session.selected().as_deref(), Some(selected.as_str()));
+    session.click(session.position_of("Changed").center());
+    assert_eq!(session.selected(), Some(changed));
+
+    let tree = sample::tree();
+    let (without, _) = tree.after(
+        &[disktree::tree::Move {
+            from: project,
+            name_in_trash: None,
+        }],
+        &[],
+        std::path::Path::new(HOME),
+    );
+    for tree in [without, tree] {
+        session.app.show_update(Update {
+            usage: sample::usage(&tree),
+            tree: Arc::new(tree),
+            saved_on: None,
+            progress: Progress::Finished,
+            comparison: Comparison::Missing,
+            nix: Nix::Absent,
+            notice: None,
+            limits: None,
+        });
+    }
+    session.settle();
+    session.click(session.position_of("Largest").center());
+    assert_eq!(session.app.open_folder(), format!("{HOME}/Projects"));
+    assert_eq!(session.selected(), None);
+}
+
+#[test]
+fn a_legend_choice_only_narrows_the_tab_highlights() {
+    let mut session = Session::with(WIDE, Motion::reduced());
+    session.app.show_changed(0.0);
+    session
+        .app
+        .zoom_to("/home/phagmaier/.local/share/Steam", 0.0);
+    session.settle();
+    let hades = session.block_label("Hades II");
+    let knight = session.block_label("Hollow Knight Silksong");
+    session.click(knight);
+    session.settle();
+    let selected = session.selected().unwrap();
+    let dimmed = |session: &Session, pos| session.dimmed_blocks().iter().any(|r| r.contains(pos));
+    let choose = |session: &mut Session, name| {
+        let button = session.position_of(name);
+        session.click(button.center());
+        session.settle();
+    };
+    choose(&mut session, "Apps & games");
+    assert!(dimmed(&session, hades));
+    assert!(!dimmed(&session, knight));
+    choose(&mut session, "Media");
+    assert!(dimmed(&session, hades) && dimmed(&session, knight));
+    assert_eq!(session.selected(), Some(selected));
+    assert_eq!(session.block_label("Hades II"), hades);
+    choose(&mut session, "Media");
+    assert!(!dimmed(&session, knight));
+    choose(&mut session, "Media");
+    choose(&mut session, "Largest");
+    assert!(session.dimmed_blocks().is_empty());
+}
+
+#[test]
+fn the_active_kind_stays_visible_inside_the_keyboard_focus_ring() {
+    let mut session = Session::open();
+    for _ in 0..3 {
+        session.press(Key::Tab);
+    }
+    session.press(Key::Space);
+    let label = session.position_of("Apps & games");
+    let ring = session
+        .outlines(INK)
+        .into_iter()
+        .find(|rect| rect.contains(label.center()))
+        .unwrap();
+    let active = session
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            Shape::LineSegment { points, stroke }
+                if stroke.color == Color32::from_rgb(0xcd, 0x95, 0x4f)
+                    && points[0].x < label.left()
+                    && points[1].x > label.right() =>
+            {
+                Some(points[0].y + stroke.width / 2.0)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(active > label.bottom() && active < ring.bottom() - 2.0);
+    assert!(!session.dimmed_blocks().is_empty());
+}
+
+#[test]
+fn help_owns_input_until_escape_and_returns_focus_to_the_previous_control() {
+    let mut session = Session::with([720.0, 900.0], Motion::reduced());
+    session.press(Key::ArrowRight);
+    let selected = session.selected().unwrap();
+    let divider = Id::unique("divider");
+    session
+        .ctx
+        .memory_mut(|memory| memory.request_focus(divider));
+    session.send(vec![Event::Text("?".into())]);
+    session.settle();
+    session.position_of("Keyboard shortcuts");
+    assert!(!session.outlines(INK).is_empty());
+    session.press(Key::Backspace);
+    session.press(Key::ArrowRight);
+    session.press(Key::Escape);
+    assert!(
+        !session
+            .texts()
+            .iter()
+            .any(|(text, _)| text == "Keyboard shortcuts")
+    );
+    assert_eq!(session.ctx.memory(|memory| memory.focused()), Some(divider));
+    assert_eq!(session.app.open_folder(), HOME);
+    assert_eq!(session.selected(), Some(selected));
+    assert!(session.app.cleanup_paths().is_empty());
 }
 
 #[test]

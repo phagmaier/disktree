@@ -1,8 +1,10 @@
 use eframe::egui::{CursorIcon, Id, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2};
 
 use crate::{
+    nix::STORE,
     text::{self, TextStyle},
     theme::{INK, LINE, MID, RED},
+    tree::{NodeId, Tree},
 };
 
 const PLACES: f32 = 4.0;
@@ -22,6 +24,60 @@ pub enum Tab {
     Changed,
     Reclaim,
     Nix,
+}
+
+pub struct Places([Place; TABS.len()]);
+
+struct Place {
+    folder: String,
+    selection: Option<String>,
+}
+
+impl Places {
+    pub fn new(home: &str) -> Self {
+        Self(TABS.map(|(tab, _)| {
+            Place {
+                folder: match tab {
+                    Tab::Largest => home,
+                    Tab::Changed | Tab::Reclaim => "/",
+                    Tab::Nix => STORE,
+                }
+                .to_owned(),
+                selection: None,
+            }
+        }))
+    }
+
+    pub fn remember(&mut self, tab: Tab, tree: &Tree, folder: NodeId, selected: Option<NodeId>) {
+        self.0[tab as usize] = Place {
+            folder: tree.path(folder),
+            selection: selected.map(|node| tree.path(node)),
+        };
+    }
+
+    pub fn resolve(&self, tab: Tab, tree: &Tree) -> (NodeId, Option<NodeId>) {
+        let place = &self.0[tab as usize];
+        let folder = tree.nearest(&place.folder);
+        let selected = place
+            .selection
+            .as_ref()
+            .map(|path| tree.nearest(path))
+            .filter(|&node| node != folder && tree.is_inside(node, folder));
+        (folder, selected)
+    }
+
+    pub fn follow(&mut self, tree: &Tree) {
+        for (tab, _) in TABS {
+            let (folder, selected) = self.resolve(tab, tree);
+            let place = &mut self.0[tab as usize];
+            if tree.find(&place.folder).is_none() && !(tab == Tab::Nix && place.folder == STORE) {
+                place.folder = tree.path(folder);
+            }
+            if place.selection.is_some() {
+                place.selection = selected.map(|node| tree.path(node));
+            }
+        }
+    }
 }
 
 pub fn show(ui: &Ui, current: Tab, area: Rect) -> Option<Tab> {

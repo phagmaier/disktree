@@ -84,6 +84,7 @@ fn finish(folder: &TempDir, file: &str) -> Update {
         complete_scanner(folder.path(), file),
         store,
         unread_packages,
+        None,
         || {},
     );
     until(&scan, |update| update.progress == Progress::Finished)
@@ -96,6 +97,7 @@ fn start_stuck(folder: &TempDir) -> (Scan, Receiver<()>) {
         stuck_scanner(folder.path()),
         store,
         unread_packages,
+        None,
         move || {
             let _ = &alive;
         },
@@ -132,6 +134,28 @@ fn the_next_launch_shows_the_saved_scan_until_the_refresh_is_complete() {
     assert!(second.tree.find("/second").is_some());
     assert_eq!(second.tree.find("/first"), None);
     assert_eq!(second.notice, None);
+}
+
+#[test]
+fn a_scan_without_a_store_finishes_only_after_its_package_reader_stops() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static DONE: AtomicBool = AtomicBool::new(false);
+    let folder = tempfile::tempdir().unwrap();
+    let scan = Scan::start(
+        complete_scanner(folder.path(), "notes"),
+        Store::in_folder(folder.path().join("saved")),
+        || {
+            std::thread::sleep(Duration::from_millis(100));
+            DONE.store(true, Ordering::Release);
+            unread_packages()
+        },
+        None,
+        || {},
+    );
+    let finished = until(&scan, |update| update.progress == Progress::Finished);
+    assert!(matches!(finished.nix, Nix::Absent));
+    assert!(DONE.load(Ordering::Acquire));
 }
 
 #[test]
@@ -261,7 +285,7 @@ fn a_finished_scan_knows_what_nix_no_longer_uses_and_saves_it() {
     let folder = tempfile::tempdir().unwrap();
     let start = |installed| {
         let store = Store::in_folder(folder.path().join("saved"));
-        Scan::start(store_scanner(folder.path()), store, installed, || {})
+        Scan::start(store_scanner(folder.path()), store, installed, None, || {})
     };
     let finished = |scan: &Scan| until(scan, |update| update.progress == Progress::Finished);
 

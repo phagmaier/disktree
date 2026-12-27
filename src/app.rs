@@ -10,20 +10,21 @@ use eframe::egui::{
 
 use self::cleaning::{Cleaning, HeaderButton};
 use crate::{
+    button::{self, Button},
     changes::{Changes, Comparison, Highlight},
     cleanup::Home,
     findings::Findings,
     format,
     map::{Map, Request},
     motion::Motion,
-    nix::{Nix, STORE},
+    nix::Nix,
     panel::{Panel, View, style_scroll_bar},
     path_bar,
     reclaim::Reclaimable,
     sample,
     scan::{self, Limits, Progress, Scan, Update, Usage},
     stripes::Stripes,
-    tabs::Tab,
+    tabs::{Places, Tab},
     text::{self, TextStyle},
     theme::{BACKGROUND, HOVER, INK, LEGEND, LINE, MID, ON_RED, RED, SURFACE, kind_color},
     tree::{Items, Kind, NodeId, Tree},
@@ -53,6 +54,11 @@ const LEGEND_LABEL: TextStyle = TextStyle::new(13.0, 400.0);
 const LEGEND_AMOUNT: TextStyle = TextStyle::new(13.0, 600.0);
 
 type Notify = Box<dyn Fn() + Send + Sync>;
+type StartScan = Box<dyn Fn(Option<Arc<Tree>>) -> Scan>;
+
+struct Help {
+    previous: Option<Id>,
+}
 
 enum LegendMark {
     Kind(Kind),
@@ -78,10 +84,12 @@ pub struct App {
     notice: Option<String>,
     kept_generations: usize,
     highlight: Option<Highlight>,
+    start_scan: Option<StartScan>,
     scan: Option<Scan>,
     waiting: Option<Update>,
-    place: String,
-    selection: Option<String>,
+    places: Places,
+    help: Option<Help>,
+    return_focus: Option<Id>,
     map: Map,
     panel: Panel,
     map_share: f32,
@@ -95,6 +103,17 @@ pub struct App {
 enum Status {
     Sample,
     Scan(Progress),
+    Refreshing(Option<f32>),
+}
+
+impl Status {
+    fn reports<'a>(&self, shown: &'a Findings) -> (&'a Comparison, &'a Nix) {
+        if matches!(self, Self::Refreshing(_)) {
+            (&Comparison::Pending, &Nix::Pending)
+        } else {
+            (&shown.comparison, &shown.nix)
+        }
+    }
 }
 
 impl App {
@@ -110,9 +129,15 @@ impl App {
         Self::new(ctx, findings, usage, Status::Sample, home, None)
     }
 
-    pub fn scanning(ctx: &Context, start: impl FnOnce(Notify) -> Scan) -> Self {
-        let repaint = ctx.clone();
-        let scan = start(Box::new(move || repaint.request_repaint()));
+    pub fn scanning(
+        ctx: &Context,
+        start: impl Fn(Option<Arc<Tree>>, Notify) -> Scan + 'static,
+    ) -> Self {
+        let context = ctx.clone();
+        let start_scan = move |previous| {
+            let repaint = context.clone();
+            start(previous, Box::new(move || repaint.request_repaint()))
+        };
         let progress = Progress::Scanning { share: None };
         let nothing = Findings {
             tree: Arc::new(Tree::new(&Items::default(), &[])),
@@ -125,7 +150,7 @@ impl App {
             Usage::default(),
             Status::Scan(progress),
             Home::at(scan::home()),
-            Some(scan),
+            Some(Box::new(start_scan)),
         )
     }
 
@@ -135,14 +160,14 @@ impl App {
         usage: Usage,
         status: Status,
         home: Home,
-        scan: Option<Scan>,
+        start_scan: Option<StartScan>,
     ) -> Self {
         ctx.set_theme(egui::Theme::Dark);
         text::install_font(ctx);
-        let place = home.folder.to_string_lossy().into_owned();
+        let places = Places::new(&home.folder.to_string_lossy());
         let findings = Arc::new(findings);
         let mut app = Self {
-            map: Map::new(findings.tree.nearest(&place)),
+            map: Map::new(places.resolve(Tab::Largest, &findings.tree).0),
             stripes: Stripes::new(ctx),
             scanned: findings.clone(),
             shown: findings,
@@ -155,10 +180,12 @@ impl App {
             notice: None,
             kept_generations: GENERATIONS_KEPT_AT_FIRST,
             highlight: None,
-            scan,
+            scan: start_scan.as_ref().map(|start| start(None)),
+            start_scan,
             waiting: None,
-            place,
-            selection: None,
+            places,
+            help: None,
+            return_focus: None,
             panel: Panel::default(),
             map_share: 0.5,
             motion: Motion::default(),
@@ -207,23 +234,31 @@ impl App {
 
     pub fn show_update(&mut self, update: Update) {
         self.usage = update.usage;
-        self.limits = update.limits;
         self.notice = update.notice;
+        if matches!(self.status, Status::Refreshing(_))
+            && let Progress::Scanning { share } = update.progress
+        {
+            self.status = Status::Refreshing(share);
+            return;
+        }
+        self.limits = update.limits;
         self.saved_day = update.saved_on.map(format::local_day);
-        let is_same_tree = Arc::ptr_eq(&self.scanned.tree, &update.tree);
+        let finished = update.progress == Progress::Finished;
+        self.status = Status::Scan(update.progress);
+        if finished {
+            self.scan = None;
+            self.cleaning.history.new_scan();
+        } else if Arc::ptr_eq(&self.shown.tree, &update.tree) {
+            return;
+        }
         self.scanned = Arc::new(Findings {
             tree: update.tree,
             comparison: update.comparison,
             nix: update.nix,
         });
-        self.shown = self.cleaning.history.applied_to(&self.scanned, &self.home);
-        self.status = Status::Scan(update.progress);
-        if is_same_tree && Arc::ptr_eq(&self.shown, &self.scanned) {
-            self.highlight_listed();
-        } else {
-            self.show_new_tree();
-            self.outdate_review();
-        }
+        self.shown = self.scanned.clone();
+        self.show_new_tree();
+        self.outdate_review();
     }
 
     fn show_new_tree(&mut self) {
@@ -231,22 +266,16 @@ impl App {
         self.highlight_listed();
         let tree = &self.shown.tree;
         self.cleaning.list.follow(tree);
-        let focus = tree.nearest(&self.place);
-        let selected = self
-            .selection
-            .as_ref()
-            .map(|path| tree.nearest(path))
-            .filter(|&node| node != focus && tree.is_inside(node, focus));
-        if self.status == Status::Scan(Progress::Finished) {
-            self.place = tree.path(focus);
-            self.selection = selected.map(|node| tree.path(node));
+        if self.is_scanned() {
+            self.places.follow(tree);
         }
+        let (focus, selected) = self.places.resolve(self.panel.tab(), tree);
         self.map.replace(tree, focus, selected);
         self.panel.list(tree, focus);
     }
 
     fn changes(&self) -> Option<&Changes> {
-        match &self.shown.comparison {
+        match self.status.reports(&self.shown).0 {
             Comparison::Found(changes) => Some(changes),
             Comparison::Pending | Comparison::Missing => None,
         }
@@ -259,7 +288,7 @@ impl App {
                 .changes()
                 .map(|changes| changes.highlight(&self.shown.tree)),
             Tab::Reclaim => Some(Highlight::of(&self.shown.tree, self.reclaimable.entries())),
-            Tab::Nix => match &self.shown.nix {
+            Tab::Nix => match self.status.reports(&self.shown).1 {
                 Nix::Found(store) => Some(store.highlight(&self.shown.tree, self.kept_generations)),
                 Nix::Pending | Nix::Absent | Nix::Unknown(_) => None,
             },
@@ -269,19 +298,13 @@ impl App {
     fn switch_to(&mut self, tab: Tab, now: f64) {
         self.panel.switch_to(tab);
         self.highlight_listed();
-        let focus = self.map.focus();
-        let destination = match tab {
-            Tab::Largest => None,
-            Tab::Changed | Tab::Reclaim => Some(self.shown.tree.root()),
-            Tab::Nix => self
-                .shown
-                .tree
-                .find(STORE)
-                .filter(|&store| !self.shown.tree.is_inside(focus, store)),
-        };
-        if let Some(destination) = destination.filter(|&node| node != focus) {
-            self.open(destination, now);
-        }
+        self.map.kind = None;
+        let tree = &self.shown.tree;
+        let (folder, selected) = self.places.resolve(tab, tree);
+        self.map.zoom(tree, folder, now, !self.motion.is_reduced());
+        self.map.select(selected);
+        self.panel.list(tree, folder);
+        self.panel.follow_focus();
     }
 
     fn keep_generations(&mut self, kept: usize) {
@@ -290,8 +313,8 @@ impl App {
     }
 
     fn open(&mut self, node: NodeId, now: f64) {
-        self.place = self.shown.tree.path(node);
-        self.selection = None;
+        self.places
+            .remember(self.panel.tab(), &self.shown.tree, node, None);
         let is_animated = !self.motion.is_reduced();
         self.map.zoom(&self.shown.tree, node, now, is_animated);
         self.panel.list(&self.shown.tree, node);
@@ -299,8 +322,12 @@ impl App {
     }
 
     fn select(&mut self, node: NodeId) {
-        self.place = self.shown.tree.path(self.map.focus());
-        self.selection = Some(self.shown.tree.path(node));
+        self.places.remember(
+            self.panel.tab(),
+            &self.shown.tree,
+            self.map.focus(),
+            Some(node),
+        );
         self.map.select(Some(node));
     }
 
@@ -386,6 +413,32 @@ impl App {
         if ui.input(|input| input.events.iter().any(returned)) {
             self.motion.refresh();
         }
+        if let Some(id) = self.return_focus.take() {
+            ui.memory_mut(|memory| memory.request_focus(id));
+        }
+        if self.help.is_none()
+            && !self.is_reviewing()
+            && !ui.ctx().text_edit_focused()
+            && ui.input(|input| {
+                input.key_pressed(Key::Questionmark)
+                    || input
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, Event::Text(text) if text == "?"))
+            })
+        {
+            self.help = Some(Help {
+                previous: ui.memory(|memory| memory.focused()),
+            });
+        }
+        if let Some(help) = &self.help {
+            if show_help(ui) {
+                self.return_focus = help.previous;
+                self.help = None;
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         let window = ui.max_rect();
         let (header_bottom, is_review_wanted) = self.header(ui, window);
         ui.painter().hline(
@@ -426,17 +479,21 @@ impl App {
             stage,
         );
         let selected = self.map.selected();
+        let (comparison, nix) = self.status.reports(&self.shown);
         let view = View {
             tree: &self.shown.tree,
-            comparison: &self.shown.comparison,
+            comparison,
             reclaimable: &self.reclaimable,
-            nix: &self.shown.nix,
+            nix,
             kept_generations: self.kept_generations,
             list: &self.cleaning.list,
             collects: self.cleaning.collects,
             home: &self.home,
             is_limited: self.limits.is_some(),
-            is_scanning: matches!(self.status, Status::Scan(Progress::Scanning { .. })),
+            is_scanning: matches!(
+                self.status,
+                Status::Scan(Progress::Scanning { .. }) | Status::Refreshing(_)
+            ),
             open: self.map.focus(),
             selected,
             selected_is_drawn: selected.is_some_and(|node| self.map.is_drawn(node)),
@@ -541,7 +598,7 @@ impl App {
         (body.with_max_y(area.top()), body.with_min_y(area.bottom()))
     }
 
-    fn header(&self, ui: &mut Ui, window: Rect) -> (f32, bool) {
+    fn header(&mut self, ui: &mut Ui, window: Rect) -> (f32, bool) {
         let painter = ui.painter();
         let narrow = window.width() < NARROW_WINDOW;
         let side = if narrow { 16.0 } else { SIDE };
@@ -617,13 +674,30 @@ impl App {
         );
         let is_review_wanted =
             !self.is_reviewing() && show_review_button(ui, &review, button, label);
-        let status_left = button_left - gap - status.size().x;
-        let (x, y) = if status_left >= end + gap {
-            (status_left, button.center().y - LINE_HEIGHT / 2.0)
+        let mut refresh = Button::new(Id::unique("refresh"), "Refresh");
+        refresh.is_enabled = self.start_scan.is_some()
+            && self.is_scanned()
+            && !self.is_reviewing()
+            && !self.is_cleaning();
+        let refresh_width = refresh.size(painter).x;
+        let status_width = status.size().x;
+        let pair = status_width + 12.0 + refresh_width;
+        let status_left = button_left - gap - pair;
+        let (x, center) = if status_left >= end + gap {
+            (status_left, button.center().y)
         } else {
-            bottom += row_gap + LINE_HEIGHT;
-            (left, bottom - LINE_HEIGHT)
+            bottom += row_gap + button::HEIGHT;
+            (left, bottom - button::HEIGHT / 2.0)
         };
+        let refresh_x = if x + pair <= right {
+            x + status_width + 12.0
+        } else {
+            bottom += row_gap + button::HEIGHT;
+            left
+        };
+        let refresh_pos = pos2(refresh_x, bottom - button::HEIGHT);
+        let requested = refresh.show(ui, refresh_pos);
+        let y = center - LINE_HEIGHT / 2.0;
         text::draw(
             painter,
             x,
@@ -631,13 +705,31 @@ impl App {
             status,
             MID,
         );
+        if let Status::Scan(Progress::Scanning { share: Some(share) })
+        | Status::Refreshing(Some(share)) = self.status
+        {
+            let track =
+                Rect::from_min_size(pos2(x, y + LINE_HEIGHT + 3.0), vec2(status_width, 2.0));
+            painter.rect_filled(track, 0.0, LINE);
+            painter.rect_filled(track.with_max_x(x + status_width * share), 0.0, INK);
+        }
+        if requested
+            && refresh.is_enabled
+            && !is_review_wanted
+            && let Some(start) = &self.start_scan
+        {
+            self.scan = Some(start(Some(self.shown.tree.clone())));
+            self.status = Status::Refreshing(None);
+            self.highlight_listed();
+            ui.ctx().request_repaint();
+        }
 
         let bar = Rect::from_min_size(
             pos2(left, bottom + row_gap),
             vec2(right - left, if narrow { 9.0 } else { 12.0 }),
         );
         self.capacity_bar(painter, bar);
-        bottom = self.legend(painter, bar.bottom() + row_gap, left, right);
+        bottom = self.legend(ui, bar.bottom() + row_gap, left, right);
         let limits = self.limits.as_ref().map(limits_text);
         if self.notice.is_some() || limits.is_some() {
             let top = bottom + row_gap;
@@ -670,6 +762,10 @@ impl App {
     fn status_text(&self) -> String {
         let share = match self.status {
             Status::Sample => return "Sample data".to_owned(),
+            Status::Refreshing(None) => return "Refreshing".to_owned(),
+            Status::Refreshing(Some(share)) => {
+                return format!("Refreshing {:.0}%", (share * 100.0).floor());
+            }
             Status::Scan(Progress::Finished) => return "Up to date".to_owned(),
             Status::Scan(Progress::Scanning { share }) => share,
         };
@@ -713,7 +809,8 @@ impl App {
         }
     }
 
-    fn legend(&self, painter: &Painter, mut top: f32, left: f32, right: f32) -> f32 {
+    fn legend(&mut self, ui: &Ui, mut top: f32, left: f32, right: f32) -> f32 {
+        let painter = ui.painter();
         let entries = self
             .totals
             .iter()
@@ -747,6 +844,39 @@ impl App {
             match mark {
                 LegendMark::Kind(kind) => {
                     painter.rect_filled(swatch, 0.0, kind_color(kind));
+                    if !self.is_reviewing() {
+                        let area =
+                            Rect::from_min_size(pos2(x, top), vec2(width, LEGEND_LINE)).expand(3.0);
+                        let response =
+                            ui.interact(area, Id::unique(("kind", kind)), Sense::click());
+                        let active = self.map.kind == Some(kind);
+                        response.widget_info(|| {
+                            WidgetInfo::selected(Role::Button, true, active, label.text())
+                        });
+                        if response.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if active || response.hovered() {
+                            let color = if active { kind_color(kind) } else { MID };
+                            painter.hline(
+                                x..=x + width,
+                                area.bottom() - 3.5,
+                                Stroke::new(2.0, color),
+                            );
+                        }
+                        if response.has_focus() {
+                            painter.rect_stroke(
+                                area,
+                                0.0,
+                                Stroke::new(2.0, INK),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        if response.clicked() {
+                            self.map.kind = (!active).then_some(kind);
+                            ui.ctx().request_repaint();
+                        }
+                    }
                 }
                 LegendMark::Stripes => self.stripes.draw_swatch(painter, swatch.round()),
                 LegendMark::Unread => {
@@ -761,6 +891,47 @@ impl App {
         }
         top + LEGEND_LINE
     }
+}
+
+fn show_help(ui: &mut Ui) -> bool {
+    let area = ui.max_rect().shrink(16.0);
+    let width = area.width().min(460.0);
+    let left = area.center().x - width / 2.0;
+    let top = (area.center().y - 170.0).max(area.top());
+    let painter = ui.painter();
+    let title = TextStyle::new(22.0, 700.0);
+    write(
+        painter,
+        left,
+        title.baseline_in_line(top, 32.0),
+        "Keyboard shortcuts",
+        title,
+        INK,
+    );
+    let mut y = top + 46.0;
+    let key_width = 134.0;
+    for (key, action) in [
+        ("Arrow keys", "Select a sibling on the map"),
+        ("Enter", "Open the selected folder"),
+        ("Backspace", "Go up and select the folder you left"),
+        ("Space", "Add to or remove from the cleanup list"),
+        ("Tab / Shift+Tab", "Move focus between controls"),
+        ("?", "Show keyboard shortcuts"),
+        ("Escape", "Dismiss help or go up"),
+    ] {
+        painter.hline(left..=left + width, y, Stroke::new(1.0, LINE));
+        let action = text::wrap(painter, action, BODY, width - key_width);
+        let height = action.size().y.max(LINE_HEIGHT) + 14.0;
+        let baseline = BODY.baseline_in_line(y + 7.0, LINE_HEIGHT);
+        write(painter, left, baseline, key, BODY_STRONG, INK);
+        text::draw(painter, left + key_width, baseline, action, MID);
+        y += height;
+    }
+    let close = Button::new(Id::unique("close shortcuts"), "Close");
+    ui.memory_mut(|memory| memory.request_focus(close.id));
+    let x = left + width - close.size(painter).x;
+    close.show(ui, pos2(x, y + 16.0))
+        || ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
 }
 
 fn show_review_button(
