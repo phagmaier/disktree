@@ -151,3 +151,4 @@ Delegated to the agent:
 ## Open questions
 
 - When the selected item disappears, the selection moves to its nearest surviving parent. After trashing `tern/target`, Space or "Add to cleanup list" would therefore list all of `tern`. The review still names the full path. Should the selection clear instead?
+- When generations are removed twice within five minutes, does the second removal ask for the password again, as Cleanup requires? Check at the user's next cleanup; don't remove generations just to test it.
