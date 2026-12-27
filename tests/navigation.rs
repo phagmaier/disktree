@@ -9,7 +9,7 @@ const PROJECTS_HEADER: Pos2 = pos2(850.0, 189.0);
 const HADES_FILE: Pos2 = pos2(200.0, 400.0);
 const WHOLE_DISK: Pos2 = pos2(60.0, 153.0);
 const WIDE: [f32; 2] = [1440.0, 900.0];
-const STOPS_BEFORE_ROWS: usize = 2 + 1 + 3;
+const STOPS_BEFORE_ROWS: usize = 2 + 1 + 4;
 const DIM: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x32);
 const INK: Color32 = Color32::from_rgb(0xe8, 0xe6, 0xe1);
 const RED: Color32 = Color32::from_rgb(0xff, 0x4a, 0x3d);
@@ -455,13 +455,15 @@ fn the_changed_tab_shows_the_whole_disk_and_greys_out_unrelated_blocks() {
 #[test]
 fn tabs_and_their_rows_work_from_the_keyboard() {
     let mut session = Session::with(WIDE, Motion::reduced());
-    for _ in 0..STOPS_BEFORE_ROWS - 1 {
+    let changed_tab = STOPS_BEFORE_ROWS - 2;
+    for _ in 0..changed_tab {
         session.press(Key::Tab);
     }
     assert_eq!(session.press(Key::Space), "/");
     session.position_of("+20.2 GB");
-    session.press(Key::Tab);
-    session.press(Key::Tab);
+    for _ in changed_tab..=STOPS_BEFORE_ROWS {
+        session.press(Key::Tab);
+    }
     session.press(Key::Enter);
     let selected = session.selected().unwrap();
     assert!(selected.ends_with("Hollow Knight Silksong"), "{selected}");
@@ -541,4 +543,105 @@ fn the_reclaim_tab_states_each_cost_and_leaves_docker_out_of_the_total() {
     session.click(session.position_of("tern/target").center());
     let selected = session.selected().unwrap();
     assert_eq!(selected, "/home/phagmaier/Projects/tern/target");
+}
+
+#[test]
+fn the_nix_tab_opens_the_store_and_the_slider_says_what_each_choice_frees() {
+    let mut session = Session::with([1440.0, 2000.0], Motion::reduced());
+    let tab = session.position_of("Nix");
+    let panel_left = WIDE[0] - 372.0;
+    assert!(tab.left() > panel_left);
+    assert_eq!(session.click(tab.center()), "/nix/store");
+    session.settle();
+    for expected in [
+        "In the Nix store, with 15 system generations",
+        "Only in other generations",
+        "Not used by anything",
+        "Keep the newest 5, free 10.6 GB",
+        "Includes 3.1 GB not used by anything",
+        "Generation 212",
+        "Running",
+        "26 Dec, always kept",
+        "19 Dec, always kept",
+        "14 Oct",
+    ] {
+        session.position_of(expected);
+    }
+    assert_eq!(struck(&session), 10);
+    let is_dimmed = |session: &Session, name: &str| {
+        let label = session.block_label(name);
+        let mut dimmed = session.dimmed_blocks().into_iter();
+        dimmed.any(|block| block.contains(label))
+    };
+    assert!(!is_dimmed(&session, "Only in old generations"));
+    assert!(!is_dimmed(&session, "Not used by anything"));
+    assert!(is_dimmed(&session, "chromium"));
+
+    let folders_in_path = 2;
+    let map = 1;
+    let tabs = 4;
+    for _ in 0..folders_in_path + map + tabs + 1 {
+        session.press(Key::Tab);
+    }
+    assert!(session.outlines(INK).iter().any(is_slider));
+    session.press(Key::ArrowRight);
+    session.settle();
+    session.position_of("Keep the newest 6, free 9.8 GB");
+    for _ in 0..20 {
+        session.press(Key::ArrowLeft);
+    }
+    session.settle();
+    session.position_of("Keep the newest 2, free 12.5 GB");
+    assert_eq!(struck(&session), 13);
+    for _ in 0..20 {
+        session.press(Key::ArrowRight);
+    }
+    session.settle();
+    session.position_of("Keep the newest 15, free 3.1 GB");
+    assert_eq!(struck(&session), 0);
+    assert!(is_dimmed(&session, "Only in old generations"));
+    assert_eq!(session.app.open_folder(), "/nix/store");
+}
+
+fn is_slider(outline: &Rect) -> bool {
+    outline.left() > WIDE[0] - 372.0 && (outline.height() - 28.0).abs() < 0.1
+}
+
+fn struck(session: &Session) -> usize {
+    let lines = session.shapes.iter().filter(|clipped| {
+        matches!(&clipped.shape, Shape::LineSegment { points, .. }
+            if points[0].x > WIDE[0] - 372.0 && points[0].y == points[1].y)
+    });
+    lines.count()
+}
+
+#[test]
+fn clicking_the_slider_chooses_and_clicking_a_generation_does_nothing() {
+    let mut session = Session::with([1440.0, 2000.0], Motion::reduced());
+    session.click(session.position_of("Nix").center());
+    session.settle();
+    let label = session.position_of("Keep the newest 5, free 10.6 GB");
+    let slider = |x| pos2(x, label.bottom() + 8.0 + 10.0);
+    session.click(slider(WIDE[0] - 21.0));
+    session.settle();
+    session.position_of("Keep the newest 15, free 3.1 GB");
+    session.click(slider(label.left() + 1.0));
+    session.settle();
+    session.position_of("Keep the newest 2, free 12.5 GB");
+
+    let place = session.app.open_folder();
+    let row = session.position_of("Generation 198").center();
+    assert_eq!(session.click(row), place);
+    assert_eq!(session.selected(), None);
+}
+
+#[test]
+fn the_old_packages_in_reclaim_lead_to_the_nix_tab() {
+    let mut session = Session::with([1440.0, 3000.0], Motion::reduced());
+    session.click(session.position_of("Reclaim").center());
+    session.settle();
+    let button = session.position_of("Choose generations").center();
+    assert_eq!(session.click(button), "/nix/store");
+    session.settle();
+    session.position_of("Keep the newest 5, free 10.6 GB");
 }

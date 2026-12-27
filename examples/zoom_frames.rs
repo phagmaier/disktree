@@ -7,6 +7,7 @@ use std::{
 use disktree::{
     APP_ID,
     app::App,
+    nix::Installed,
     scan::{Scan, Store},
     window_options,
 };
@@ -130,7 +131,12 @@ fn main() -> eframe::Result {
                 scanned: scanner.is_some(),
                 app: match scanner {
                     Some(program) => App::scanning(ctx, |notify| {
-                        Scan::start(Command::new(program), Store::of_user(), notify)
+                        Scan::start(
+                            Command::new(program),
+                            Store::of_user(),
+                            Installed::read,
+                            notify,
+                        )
                     }),
                     None => App::sample(ctx),
                 },

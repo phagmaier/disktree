@@ -9,6 +9,7 @@ use crate::{
     format,
     map::{Map, Request},
     motion::Motion,
+    nix::{Nix, STORE},
     panel::{Panel, View},
     path_bar,
     reclaim::Reclaimable,
@@ -22,6 +23,7 @@ use crate::{
 };
 
 const SAMPLE_HOME: &str = "/home/phagmaier";
+const GENERATIONS_KEPT_AT_FIRST: usize = 5;
 const SIDE: f32 = 24.0;
 const LINE_HEIGHT: f32 = 19.6;
 const TOP_ROW: Rect = Rect::from_min_max(pos2(0.0, 18.0), pos2(0.0, 61.7));
@@ -69,6 +71,8 @@ pub struct App {
     limits: Option<Limits>,
     notice: Option<String>,
     comparison: Comparison,
+    nix: Nix,
+    kept_generations: usize,
     highlight: Option<Highlight>,
     scan: Option<Scan>,
     waiting: Option<Update>,
@@ -93,9 +97,11 @@ impl App {
         let tree = sample::tree();
         let usage = sample::usage(&tree);
         let changes = sample::changes(&tree);
+        let nix = sample::nix(&tree);
         let app = Self::new(ctx, tree, usage, Status::Sample, SAMPLE_HOME.into(), None);
         Self {
             comparison: Comparison::Found(changes),
+            nix: Nix::Found(nix),
             ..app
         }
     }
@@ -134,6 +140,8 @@ impl App {
             limits: None,
             notice: None,
             comparison: Comparison::Pending,
+            nix: Nix::Pending,
+            kept_generations: GENERATIONS_KEPT_AT_FIRST,
             highlight: None,
             scan,
             waiting: None,
@@ -186,6 +194,7 @@ impl App {
         self.notice = update.notice;
         self.saved_day = update.saved_on.map(format::local_day);
         self.comparison = update.comparison;
+        self.nix = update.nix;
         if Arc::ptr_eq(&self.tree, &update.tree) {
             self.highlight_listed();
             self.status = Status::Scan(update.progress);
@@ -221,16 +230,33 @@ impl App {
             Tab::Largest => None,
             Tab::Changed => self.changes().map(|changes| changes.highlight(&self.tree)),
             Tab::Reclaim => Some(Highlight::of(&self.tree, self.reclaimable.entries())),
+            Tab::Nix => match &self.nix {
+                Nix::Found(store) => Some(store.highlight(&self.tree, self.kept_generations)),
+                Nix::Pending | Nix::Absent | Nix::Unknown(_) => None,
+            },
         };
     }
 
     fn switch_to(&mut self, tab: Tab, now: f64) {
         self.panel.switch_to(tab);
         self.highlight_listed();
-        let root = self.tree.root();
-        if tab != Tab::Largest && self.map.focus() != root {
-            self.open(root, now);
+        let focus = self.map.focus();
+        let destination = match tab {
+            Tab::Largest => None,
+            Tab::Changed | Tab::Reclaim => Some(self.tree.root()),
+            Tab::Nix => self
+                .tree
+                .find(STORE)
+                .filter(|&store| !self.tree.is_inside(focus, store)),
+        };
+        if let Some(destination) = destination.filter(|&node| node != focus) {
+            self.open(destination, now);
         }
+    }
+
+    fn keep_generations(&mut self, kept: usize) {
+        self.kept_generations = kept;
+        self.highlight_listed();
     }
 
     fn open(&mut self, node: NodeId, now: f64) {
@@ -285,6 +311,10 @@ impl App {
 
     pub fn show_reclaim(&mut self, now: f64) {
         self.switch_to(Tab::Reclaim, now);
+    }
+
+    pub fn show_nix(&mut self, now: f64) {
+        self.switch_to(Tab::Nix, now);
     }
 
     pub fn reveal(&mut self, path: &str) {
@@ -362,6 +392,8 @@ impl App {
             tree: &self.tree,
             comparison: &self.comparison,
             reclaimable: &self.reclaimable,
+            nix: &self.nix,
+            kept_generations: self.kept_generations,
             is_limited: self.limits.is_some(),
             is_scanning: matches!(self.status, Status::Scan(Progress::Scanning { .. })),
             open: self.map.focus(),
@@ -376,6 +408,10 @@ impl App {
         let reaction = self.panel.show(ui, &view, panel);
         self.map
             .mark(ui, &self.tree, self.changes(), stage, &reaction);
+        if let Some(kept) = reaction.kept_generations {
+            self.keep_generations(kept);
+            ui.ctx().request_repaint();
+        }
         if let Some(tab) = reaction.tab {
             self.switch_to(tab, now);
             ui.ctx().request_repaint();

@@ -27,7 +27,8 @@ Excluded: background services or timers, SSH and remote scanning, network shares
 - **Largest** lists the 14 biggest files in the open folder. Choosing one selects its block, opening the folder it is in when that block is too small to notice. If it is still too small to draw, the details say so.
 - **Colour means kind:** Nix `#5b8fe6`, apps and games `#d08a2a`, projects `#1f8f63`, media `#c45fa8`, system `#85838a`, mixed folders `#3a3a3f`. Known folders in the home folder have a fixed kind. Any other visible folder that holds `.git` or a project marker counts as projects, and the rest as apps. Diagonal stripes mean reclaimable. Red is only for the selection, the current tab and destructive or primary actions.
 - **Other tokens** (surfaces, text, Archivo, square corners, no shadows) follow the Hermes design spec, `~/Hermes/docs/SPEC.md`, Design tokens. Colours come from the published Hermes theme when it is present, with these values built in as the fallback.
-- **Tabs:** Changed and Reclaim move to the whole disk and grey out unrelated blocks. Nix opens the store.
+- **Tabs:** Changed and Reclaim move to the whole disk and grey out unrelated blocks. Nix opens the store and greys out every package the slider's choice keeps.
+- **Store packages** are named without their hash. The details show the full path.
 - **Narrow windows:** below 1000 px wide, the side panel moves under the map.
 - **Keyboard:** arrows move between siblings, Enter opens, Backspace goes up and selects the folder just left, Space adds or removes the selection from the cleanup list. Focus is always visible.
 
@@ -37,7 +38,7 @@ Excluded: background services or timers, SSH and remote scanning, network shares
 - On launch the last saved scan appears immediately, labelled with its date ("From 19 Dec, refreshing 40%"), while a refresh runs. Free and used space are always current. New results replace it without moving the user's place or selection. If the open folder no longer exists, the view moves to its nearest surviving parent.
 - The first launch has no saved scan, so the map fills in as folders are measured. Items whose parent folder hasn't been read yet are left out until it has.
 - A scan covers the root btrfs filesystem across its mounted subvolumes, plus `/boot`. Pseudo filesystems, network mounts and removable disks are skipped.
-- Each file's size is what it occupies on disk after compression. Hard links and shared extents count once, for the first name found; names in the Nix store's `.links` folder give way to the package that uses the file. The detail panel also gives the listed size when it differs.
+- Each file's size is what it occupies on disk after compression. Hard links and shared extents count once, for the first name found; names in the Nix store's `.links` folder give way to the package that uses the file, and a file linked into several packages belongs to the one that stays longest. The detail panel also gives the listed size when it differs.
 - Space that btrfs reports as used but no file accounts for (metadata, deleted files still held open) shows as "Other" instead of being hidden.
 - Full access comes from a separate read-only scanner; see [ADR 0001](adr/0001-on-demand-scanner.md). If the scanner isn't installed or fails, the app scans what the user can read, says so, and shows an "Unreadable" amount. Compressed sizes are then unavailable, and the app says that too. The amount is the file data btrfs reports minus what could be read, so it is a minimum: readable files are measured before compression. When they already add up to more than that data, as on `nix-desktop`, the number of unreadable folders is shown instead.
 - Every refresh reads all of btrfs's metadata straight from the disk; see [ADR 0003](adr/0003-read-metadata-directly.md). Whatever is missing from the new scan was deleted. Changes from the last 30 seconds or so may not appear yet.
@@ -61,15 +62,17 @@ Groups things that can go without losing the user's own work. Every entry says w
 
 - **Build folders:** recognised by their project marker, such as `target` beside `Cargo.toml` or `node_modules` beside `package.json`. The name alone is not enough. Hidden folders directly in the home folder are skipped, because the `node_modules` of an installed app can't be rebuilt.
 - **Caches:** a fixed list of known locations, such as `~/.cache/*`, the Cargo registry and Steam's shader cache.
-- **Old Nix packages:** links to the Nix tab.
+- **Old Nix packages:** everything that keeping only the generations that can't be removed would free. Links to the Nix tab.
 - **Trash:** its current size.
 - **Docker:** its folder size, shown for information. It isn't striped or counted in the reclaimable total, because the app can't tell which images are in use.
 
 ### Nix
 
 - Splits the store into: used by the running system, held only by older system generations, held by other roots such as dev shells and user profiles, and not used by anything.
-- Lists system generations with date and the space each holds alone.
-- The "keep the newest N" slider shows the space freed by that exact choice. It must be computed for the whole set: two removed generations can share packages that neither holds alone, so adding up the rows understates it.
+- A package held in more than one way counts for the first of these. Programs that are open hold their packages like any other root.
+- What holds each package comes from Nix's own records, read while the scan runs; see [ADR 0004](adr/0004-read-nix-records-directly.md). Until the scan finishes, the tab says it is waiting. If the records can't be read, it says why.
+- Lists system generations with date and the space each holds alone. The running and booted ones say so instead.
+- The "keep the newest N" slider starts at 5 and shows the space freed by that exact choice, including what nothing uses, which is also given separately. It must be computed for the whole set: two removed generations can share packages that neither holds alone, so adding up the rows understates it.
 - The running, booted and newest generations, and the one before the newest, can't be removed. N is never below 2.
 - Removing generations also collects everything the store no longer uses, so the review screen counts and names both.
 
@@ -117,7 +120,7 @@ Delegated to the agent:
 - A completed scan's total matches the used space btrfs reports to within 1%, counting "Other".
 - For a sample of compressed files and folders, sizes match `compsize`.
 - Zooming holds 60 frames per second at 1920×1080 on `nix-desktop` (Intel UHD 630).
-- A refresh on `nix-desktop` finishes within 35 seconds, cold or warm. It takes 26 to 28 seconds for 2.36 million inodes; disktree 1.5.0 had counted only 80,600 files when stopped after 75 seconds cold.
+- A refresh on `nix-desktop` finishes within 35 seconds, cold or warm. It takes 28 seconds for 2.36 million inodes, or 34.6 when Nix's records aren't in the file cache, such as after a restart; disktree 1.5.0 had counted only 80,600 files when stopped after 75 seconds cold.
 - After the window closes, no disktree process remains.
 - Clicking, pressing Enter or holding for under 1.5 seconds deletes nothing. Every refusal rule has a test that tries it.
 - The space freed by a generation cleanup matches the slider's figure to within 2%.

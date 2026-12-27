@@ -198,7 +198,12 @@ impl Listing {
                 Some(known) if known.is_duplicate_link && !is_duplicate_link => {
                     self.items.take_sizes(known.item)
                 }
-                Some(_) => continue,
+                Some(known) => {
+                    if !is_duplicate_link {
+                        self.items.add_link(known.item, parent, &name);
+                    }
+                    continue;
+                }
                 None => {
                     self.found += child.bytes;
                     child.bytes

@@ -23,6 +23,9 @@ impl NodeId {
     }
 }
 
+const STORE_HASH_LENGTH: usize = 32;
+const STORE_HASH_DIGITS: &[u8] = b"0123456789abcdfghijklmnpqrsvwxyz";
+
 pub const ROOT_ITEM: u32 = 0;
 pub const NO_PARENT: u32 = u32::MAX;
 
@@ -37,10 +40,18 @@ struct Item {
     reclaim: Option<Reclaim>,
 }
 
+#[derive(Clone, Copy)]
+pub struct Link {
+    pub parent: u32,
+    name_start: u32,
+    name_length: u32,
+}
+
 #[derive(Clone)]
 pub struct Items {
     names: String,
     list: Vec<Item>,
+    links: Vec<(u32, Link)>,
 }
 
 impl Default for Items {
@@ -48,6 +59,7 @@ impl Default for Items {
         let mut items = Self {
             names: String::new(),
             list: Vec::new(),
+            links: Vec::new(),
         };
         items.add(NO_PARENT, "", 0);
         items
@@ -68,6 +80,23 @@ impl Items {
             reclaim: None,
         });
         self.list.len() as u32 - 1
+    }
+
+    pub fn add_link(&mut self, item: u32, parent: u32, name: &str) {
+        let link = Link {
+            parent,
+            name_start: self.names.len() as u32,
+            name_length: name.len() as u32,
+        };
+        self.names.push_str(name);
+        self.links.push((item, link));
+    }
+
+    pub fn move_to(&mut self, item: u32, link: Link) {
+        let item = &mut self.list[item as usize];
+        item.parent = link.parent;
+        item.name_start = link.name_start;
+        item.name_length = link.name_length;
     }
 
     pub fn set_listed(&mut self, item: u32, listed: u64) {
@@ -92,7 +121,11 @@ impl Items {
 
     fn name(&self, item: u32) -> &str {
         let item = &self.list[item as usize];
-        &self.names[item.name_start as usize..][..item.name_length as usize]
+        self.name_at(item.name_start, item.name_length)
+    }
+
+    fn name_at(&self, start: u32, length: u32) -> &str {
+        &self.names[start as usize..][..length as usize]
     }
 }
 
@@ -144,6 +177,22 @@ impl<'a> Contents<'a> {
 
     pub fn name(&self, item: u32) -> &'a str {
         self.items.name(item)
+    }
+
+    pub fn count(&self) -> usize {
+        self.items.list.len()
+    }
+
+    pub fn own_bytes(&self, item: u32) -> u64 {
+        self.items.list[item as usize].bytes
+    }
+
+    pub fn links(&self) -> impl Iterator<Item = (u32, Link)> {
+        self.items.links.iter().copied()
+    }
+
+    pub fn link_name(&self, link: Link) -> &'a str {
+        self.items.name_at(link.name_start, link.name_length)
     }
 
     pub fn inside(&self, folder: u32) -> &[u32] {
@@ -251,10 +300,12 @@ impl Tree {
                 let start = tree.names.len() as u32;
                 tree.names.push_str(items.name(first));
                 let mut last = first;
+                let mut reclaim = items.list[first as usize].reclaim;
                 while let Some(only) = single_folder_inside(children, &sizes, last) {
                     tree.names.push('/');
                     tree.names.push_str(items.name(only));
                     last = only;
+                    reclaim = reclaim.or(items.list[only as usize].reclaim);
                 }
                 let item = &items.list[last as usize];
                 tree.nodes.push(Node {
@@ -265,7 +316,7 @@ impl Tree {
                     bytes: sizes[last as usize].bytes,
                     listed: sizes[last as usize].listed,
                     kind: Kind::System,
-                    reclaim: item.reclaim,
+                    reclaim,
                 });
                 sources.push(last);
                 own_kinds.push(item.kind);
@@ -356,7 +407,7 @@ impl Tree {
         if id == self.root() {
             "Whole disk"
         } else {
-            self.name(id)
+            without_store_hash(self.name(id))
         }
     }
 
@@ -442,6 +493,17 @@ impl Tree {
     }
 }
 
+pub fn without_store_hash(name: &str) -> &str {
+    let is_hash = |hash: &str| hash.bytes().all(|byte| STORE_HASH_DIGITS.contains(&byte));
+    match name.split_at_checked(STORE_HASH_LENGTH) {
+        Some((hash, rest)) if is_hash(hash) => rest
+            .strip_prefix('-')
+            .filter(|package| !package.is_empty())
+            .unwrap_or(name),
+        _ => name,
+    }
+}
+
 fn starts_with_step(longer: &str, shorter: &str) -> bool {
     longer
         .strip_prefix(shorter)
@@ -524,6 +586,19 @@ mod tests {
         assert_eq!(tree.node(chain).kind, Kind::Apps);
         assert_eq!(tree.node(tree.root()).kind, Kind::Mixed);
         assert_eq!(tree.find("/home/user/empty"), None);
+    }
+
+    #[test]
+    fn store_packages_are_titled_without_their_hash() {
+        let hash = "00103bvbja0pw6mjm3hpawsk5355kk57";
+        assert_eq!(
+            without_store_hash(&format!("{hash}-libgudev-238/lib")),
+            "libgudev-238/lib"
+        );
+        let checksum = "0123456789abcdef0123456789abcdef-x";
+        for unchanged in [hash, "short-name", checksum, &format!("{hash}-")] {
+            assert_eq!(without_store_hash(unchanged), unchanged);
+        }
     }
 
     #[test]

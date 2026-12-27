@@ -3,6 +3,7 @@ use std::{env, process::Command, time::Instant};
 use disktree::{
     APP_ID,
     app::App,
+    nix::Installed,
     scan::{Scan, Store},
     window_options,
 };
@@ -49,7 +50,12 @@ fn main() -> eframe::Result {
         window_options(),
         Box::new(move |creation| {
             let app = App::scanning(&creation.egui_ctx, |notify| {
-                Scan::start(Command::new(scanner), Store::of_user(), notify)
+                Scan::start(
+                    Command::new(scanner),
+                    Store::of_user(),
+                    Installed::read,
+                    notify,
+                )
             });
             Ok(Box::new(Launch {
                 app,

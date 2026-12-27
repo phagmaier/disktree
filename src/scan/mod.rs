@@ -14,7 +14,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -37,7 +37,9 @@ use self::{
 };
 use crate::{
     changes::{Changes, Comparison},
-    kinds, reclaim,
+    kinds,
+    nix::{Installed, Measured, Nix, has_store},
+    reclaim,
     tree::{Contents, Items, Kind, ROOT_ITEM, Tree},
 };
 
@@ -68,7 +70,10 @@ pub struct Update {
     pub limits: Option<Limits>,
     pub notice: Option<String>,
     pub comparison: Comparison,
+    pub nix: Nix,
 }
+
+type InstalledPackages = Result<Installed, String>;
 
 pub struct Scan {
     updates: Reader<Update>,
@@ -78,12 +83,14 @@ pub struct Scan {
 
 impl Scan {
     pub fn installed(notify: impl Fn() + Send + Sync + 'static) -> Self {
-        Self::start(Command::new(SCANNER), Store::of_user(), notify)
+        let store = Store::of_user();
+        Self::start(Command::new(SCANNER), store, Installed::read, notify)
     }
 
     pub fn start(
         command: Command,
         store: Store,
+        installed: fn() -> InstalledPackages,
         notify: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (writer, updates) = latest();
@@ -101,7 +108,7 @@ impl Scan {
             shown: None,
             unusable: None,
         };
-        thread::spawn(move || worker.run(command));
+        thread::spawn(move || worker.run(command, installed));
         Self {
             updates,
             stop,
@@ -161,6 +168,12 @@ struct Shown {
     limits: Option<Limits>,
 }
 
+struct Found {
+    items: Items,
+    usage: Usage,
+    limits: Option<Limits>,
+}
+
 #[derive(Default)]
 struct Received {
     plan: Vec<Subvolume>,
@@ -189,7 +202,7 @@ impl Received {
 }
 
 impl Worker {
-    fn run(mut self, command: Command) {
+    fn run(mut self, command: Command, installed: fn() -> InstalledPackages) {
         self.send_partial(&Items::default(), None, None);
         match self.store.load(self.started) {
             Ok(Some(Saved {
@@ -208,10 +221,14 @@ impl Worker {
             Ok(None) => {}
             Err(unusable) => self.unusable = Some(unusable),
         }
-        if let Err(reason) = self.full_scan(command)
-            && !self.stop.load(Ordering::Relaxed)
-        {
-            self.limited_scan(reason);
+        let installed = thread::spawn(installed);
+        let found = match self.full_scan(command) {
+            Ok(found) => Some(found),
+            Err(_) if self.stop.load(Ordering::Relaxed) => None,
+            Err(reason) => self.limited_scan(reason),
+        };
+        if let Some(found) = found {
+            self.finish(found, installed);
         }
     }
 
@@ -224,6 +241,7 @@ impl Worker {
             limits: shown.limits.clone(),
             notice,
             comparison: Comparison::Pending,
+            nix: Nix::Pending,
         }
     }
 
@@ -239,11 +257,29 @@ impl Worker {
                 .as_ref()
                 .map(|unusable| format!("{unusable} This scan will replace it.")),
             comparison: Comparison::Pending,
+            nix: Nix::Pending,
         });
     }
 
-    fn finish(&self, items: &Items, usage: Usage, limits: Option<Limits>) {
-        let tree = self.tree(items);
+    fn finish(&self, found: Found, installed: JoinHandle<InstalledPackages>) {
+        let Found {
+            mut items,
+            usage,
+            limits,
+        } = found;
+        let measured = has_store(&items).then(|| {
+            let installed = installed
+                .join()
+                .unwrap_or_else(|_| Err("Nix's records couldn't be read.".to_owned()));
+            installed.map(|installed| Measured::of(&mut items, installed))
+        });
+        let tree = self.tree(&items);
+        drop(items);
+        let nix = match measured {
+            Some(Ok(measured)) => Nix::Found(measured.on(&tree)),
+            Some(Err(reason)) => Nix::Unknown(reason),
+            None => Nix::Absent,
+        };
         let notice = match self.store.save(&tree, self.started, limits.as_ref()) {
             Err(error) => Some(format!("This scan couldn't be saved: {error}.")),
             Ok(()) => match (&self.unusable, self.store.remove_outdated(self.started)) {
@@ -268,10 +304,15 @@ impl Worker {
             limits,
             notice,
             comparison,
+            nix,
         });
     }
 
     fn launch(&self, mut command: Command) -> Result<ChildStdout, String> {
+        let mut running = self.scanner.lock().unwrap();
+        if self.stop.load(Ordering::Relaxed) {
+            return Err("The scan was stopped.".to_owned());
+        }
         let mut scanner = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -284,17 +325,11 @@ impl Worker {
                 _ => format!("The disk scanner couldn't start: {error}."),
             })?;
         let output = scanner.stdout.take();
-        let mut running = self.scanner.lock().unwrap();
-        if self.stop.load(Ordering::Relaxed) {
-            let _ = scanner.kill();
-            let _ = scanner.wait();
-            return Err("The scan was stopped.".to_owned());
-        }
         *running = Some(scanner);
         output.ok_or_else(|| "The disk scanner has no output.".to_owned())
     }
 
-    fn full_scan(&self, command: Command) -> Result<(), String> {
+    fn full_scan(&self, command: Command) -> Result<Found, String> {
         let mut output = BufReader::with_capacity(1 << 20, self.launch(command)?);
         let received = Mutex::new(Received::default());
         let finished = AtomicBool::new(false);
@@ -315,8 +350,11 @@ impl Worker {
         let other = usage.used.saturating_sub(items.placed_bytes());
         let other = items.add(ROOT_ITEM, OTHER, other);
         items.describe(other, Kind::System, None);
-        self.finish(&items, usage, None);
-        Ok(())
+        Ok(Found {
+            items,
+            usage,
+            limits: None,
+        })
     }
 
     fn show_progress(&self, received: &Mutex<Received>, finished: &AtomicBool) {
@@ -356,7 +394,7 @@ impl Worker {
         }
     }
 
-    fn limited_scan(&self, reason: String) {
+    fn limited_scan(&self, reason: String) -> Option<Found> {
         if let Some(shown) = &self.shown {
             let notice = format!("This refresh is limited. {reason}");
             self.send(self.refreshing(shown, None, Some(notice)));
@@ -373,14 +411,18 @@ impl Worker {
         let listing = Walk::of_disk(&self.mounts).run(&self.stop, pause, |listing| {
             self.send_partial(&listing.items, None, Some(limits(listing, None)));
         });
-        if !self.stop.load(Ordering::Relaxed) {
+        (!self.stop.load(Ordering::Relaxed)).then(|| {
             let usage = self.usage();
             let unreadable_bytes = (listing.unreadable_folders > 0)
                 .then(|| usage.least_unread(listing.found))
                 .flatten();
             let limits = limits(&listing, unreadable_bytes);
-            self.finish(&listing.items, usage, Some(limits));
-        }
+            Found {
+                items: listing.items,
+                usage,
+                limits: Some(limits),
+            }
+        })
     }
 
     fn tree(&self, items: &Items) -> Tree {

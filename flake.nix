@@ -29,6 +29,8 @@
           ];
         };
         cargoLock.lockFile = ./Cargo.lock;
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        buildInputs = [ pkgs.sqlite ];
         cargoBuildFlags = [ "--workspace" "--bins" "--examples" ];
         cargoTestFlags = [ "--workspace" ];
         postInstall = ''
@@ -49,10 +51,12 @@
           pkgs.cargo
           pkgs.clippy
           pkgs.grim
+          pkgs.pkg-config
           pkgs.rust-analyzer
           pkgs.rustc
           pkgs.rustfmt
         ];
+        buildInputs = [ pkgs.sqlite ];
         LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibraries;
       };
     };

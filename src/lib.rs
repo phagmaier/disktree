@@ -5,6 +5,7 @@ mod kinds;
 pub mod layout;
 mod map;
 pub mod motion;
+pub mod nix;
 mod panel;
 mod path_bar;
 pub mod reclaim;

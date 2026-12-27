@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use disktree::{
     scan::{Leaves, assemble},
-    tree::{Items, Tree},
+    tree::{Contents, Items, Tree},
 };
 use disktree_scanner::{
     protocol::{Message, Place, Record, Subvolume, TOP_LEVEL, records},
@@ -93,6 +93,27 @@ fn hard_links_count_once() {
     ];
     assert_eq!(copies.iter().sum::<u64>(), expected.sizes["linked"]);
     assert!(copies.contains(&0));
+}
+
+#[test]
+fn a_file_with_several_names_remembers_the_ones_not_shown() {
+    let (image, _) = image::before();
+    let (plan, leaves) = received(&image, None);
+    let items = assemble(&plan, &leaves);
+    let contents = Contents::new(&items);
+    let names: Vec<_> = contents
+        .links()
+        .map(|(item, link)| {
+            let folder = contents.path(link.parent);
+            let other = format!("{folder}/{}", contents.link_name(link));
+            [contents.path(item), other]
+        })
+        .collect();
+    let [names] = &names[..] else {
+        panic!("{names:?}");
+    };
+    assert!(names.contains(&"/linked/one/original".to_owned()));
+    assert!(names.contains(&"/linked/two/again".to_owned()));
 }
 
 #[test]

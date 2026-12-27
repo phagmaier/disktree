@@ -8,10 +8,11 @@ use crate::{
 const PLACES: f32 = 4.0;
 const LINE_HEIGHT: f32 = 19.6;
 const LABEL: TextStyle = TextStyle::new(14.0, 600.0);
-const TABS: [(Tab, &str); 3] = [
+const TABS: [(Tab, &str); 4] = [
     (Tab::Largest, "Largest"),
     (Tab::Changed, "Changed"),
     (Tab::Reclaim, "Reclaim"),
+    (Tab::Nix, "Nix"),
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -20,6 +21,7 @@ pub enum Tab {
     Largest,
     Changed,
     Reclaim,
+    Nix,
 }
 
 pub fn show(ui: &Ui, current: Tab, area: Rect) -> Option<Tab> {

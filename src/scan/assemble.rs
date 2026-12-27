@@ -30,6 +30,7 @@ struct Name<'a> {
 struct Volume<'a> {
     subvolume: &'a Subvolume,
     files: Vec<File<'a>>,
+    links: Vec<(u32, Name<'a>)>,
     first_item: u32,
 }
 
@@ -62,12 +63,13 @@ pub fn assemble(plan: &[Subvolume], leaves: &Leaves) -> Items {
     let volumes: Vec<_> = plan
         .iter()
         .map(|subvolume| {
-            let files = files(subvolume, leaves, &duplicate_folders, &mut seen);
+            let (files, links) = files(subvolume, leaves, &duplicate_folders, &mut seen);
             let first_item = next_item;
             next_item += files.len() as u32;
             Volume {
                 subvolume,
                 files,
+                links,
                 first_item,
             }
         })
@@ -115,6 +117,12 @@ pub fn assemble(plan: &[Subvolume], leaves: &Leaves) -> Items {
             items.set_listed(item, file.listed);
         }
     }
+    for volume in &volumes {
+        for (file, name) in &volume.links {
+            let parent = item_of(volume.subvolume.id, name.parent);
+            items.add_link(volume.first_item + file, parent, &printable(name.text));
+        }
+    }
     items
 }
 
@@ -152,7 +160,8 @@ fn files<'a>(
     leaves: &'a Leaves,
     duplicate_folders: &HashSet<(u64, u64)>,
     seen: &mut AddressSet,
-) -> Vec<File<'a>> {
+) -> (Vec<File<'a>>, Vec<(u32, Name<'a>)>) {
+    let mut links = Vec::new();
     let mut files = vec![File {
         inode: ROOT_FOLDER,
         bytes: 0,
@@ -171,21 +180,25 @@ fn files<'a>(
                 name: None,
             });
         }
+        let index = files.len() as u32 - 1;
         let Some(file) = files.last_mut() else {
             continue;
         };
         match record {
             Record::Name { parent, name, .. } => {
                 let is_duplicate_link = duplicate_folders.contains(&(subvolume.id, parent));
+                let name = Name {
+                    parent,
+                    text: name,
+                    is_duplicate_link,
+                };
                 let better = file
                     .name
                     .is_none_or(|chosen| chosen.is_duplicate_link && !is_duplicate_link);
                 if better {
-                    file.name = Some(Name {
-                        parent,
-                        text: name,
-                        is_duplicate_link,
-                    });
+                    file.name = Some(name);
+                } else if !is_duplicate_link {
+                    links.push((index, name));
                 }
             }
             Record::Extent { address, bytes, .. } => {
@@ -197,5 +210,5 @@ fn files<'a>(
             Record::Length { bytes, .. } => file.listed = bytes,
         }
     }
-    files
+    (files, links)
 }

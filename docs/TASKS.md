@@ -4,17 +4,9 @@ Spec: [SPEC.md](SPEC.md)
 
 ## Status
 
-- Next: DT-008
-- Last done: DT-007
+- Next: DT-009
+- Last done: DT-008
 - To try a real scan without installing the module, build with `cargo build --release --workspace --bins --examples` and pass `scanner/run-with-access.sh` to the `scan_report`, `zoom_frames` or `launch_time` example. These add to the saved scans in `~/.local/state/disktree` unless `XDG_STATE_HOME` points elsewhere. The module's own check is `nix build .#checks.x86_64-linux.module`.
-
-## M2 — Useful to browse
-
-- [ ] DT-008 — Nix tab
-  - Spec: Nix, Reclaim
-  - A new tab goes in `src/tabs.rs`, its rows in a `Listing` in `src/panel.rs`, and its greying in `Highlight` (`src/changes.rs`), which `App::switch_to` sets.
-  - The Reclaim tab already has an "Old Nix packages" group, filled only by the sample. Mark real packages with `Reclaim::OldPackages` and `Reclaim::UnusedPackages`, and link the group to the Nix tab.
-  - Done when: a fixture where two old generations share a package proves the slider counts the set correctly, and protected generations can't be chosen.
 
 ## M3 — Safe cleanup
 
@@ -24,13 +16,15 @@ Spec: [SPEC.md](SPEC.md)
 
 - [ ] DT-010 — Cleanup list, review screen, trash, undo and empty trash
   - Spec: Cleanup · Depends on: DT-009
-  - The map ignores Space until there is a list to add to. Its spoken description (`Map::describe`) leaves Space out too, and the details have no add button yet.
+  - The map ignores Space until there is a list to add to. Its spoken description (`Map::describe`) leaves Space out too, and neither the details nor the Nix tab has an add button yet.
   - `Tree` paths aren't always the folder to act on: a joined block such as `target/debug` names only the innermost folder, and names that aren't valid UTF-8 are altered.
   - Removing one of two folders that share data, such as the pnpm store and a `node_modules`, frees less than its listed size.
   - Done when: DT-009's file tests pass and other file managers can restore what was trashed.
 
 - [ ] DT-011 — Remove old generations
   - Spec: Nix, Cleanup · Depends on: DT-008, DT-010
+  - `nix::Store::removed` gives the generations a choice removes and never includes a protected one. Its figures date from the start of the last scan, so read `Installed` again before acting: a rebuild or a newly opened program changes them.
+  - With every generation kept, the slider still shows what nothing uses. Decide whether that alone can be collected.
   - Done when: tests cover the exact commands without running them, cancelling the password prompt changes nothing, and one real cleanup, run with the user's approval, frees the promised amount to within 2%.
 
 - [ ] DT-012 — Review everything that can delete or has extra access

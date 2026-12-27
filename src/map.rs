@@ -178,7 +178,7 @@ impl Map {
             let block = Block {
                 painter: &faded,
                 node: tree.node(node),
-                name: tree.name(node),
+                name: tree.title(node),
                 rect,
                 moving,
                 is_dimmed: highlight.is_some_and(|highlight| !highlight.covers(tree, node)),

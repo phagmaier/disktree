@@ -2,6 +2,7 @@ use std::{env, fs, process::Command, time::Instant};
 
 use disktree::{
     changes::Comparison,
+    nix::{Installed, Nix, Share},
     reclaim::Reclaimable,
     scan::{Progress, Scan, Store, Update},
     tree::Tree,
@@ -17,7 +18,7 @@ fn main() {
     let paths: Vec<_> = arguments.collect();
 
     let started = Instant::now();
-    let scan = Scan::start(command, Store::of_user(), || {});
+    let scan = Scan::start(command, Store::of_user(), Installed::read, || {});
     let mut last = None;
     while last
         .as_ref()
@@ -38,6 +39,7 @@ fn main() {
         usage,
         limits,
         comparison,
+        nix,
         ..
     }) = last
     else {
@@ -73,6 +75,31 @@ fn main() {
             let bytes = tree.node(node).bytes;
             println!("{bytes:>20}  {}  ({})", tree.path(node), reclaim.cost());
         }
+    }
+    match nix {
+        Nix::Found(store) => {
+            println!("{:>16}  Nix store", store.total());
+            for share in Share::ALL {
+                println!("{:>20}  {}", store.share(share), share.describe());
+            }
+            for (position, generation) in store.generations.iter().enumerate() {
+                let kept = position + 1;
+                println!(
+                    "{:>20}  alone in {} {:?}{}, keeping {kept} frees {}",
+                    generation.alone,
+                    generation.number,
+                    generation.role,
+                    if generation.is_protected {
+                        " protected"
+                    } else {
+                        ""
+                    },
+                    store.freed(kept)
+                );
+            }
+        }
+        Nix::Unknown(reason) => println!("{reason}"),
+        Nix::Absent | Nix::Pending => println!("no Nix store"),
     }
     for path in paths {
         println!("{:>16}  {path}", size(&tree, &path));

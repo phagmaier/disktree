@@ -9,6 +9,7 @@ use std::{
 use disktree::{
     app::App,
     changes::{Changes, Comparison},
+    nix::{Installed, Nix},
     scan::{Limits, Progress, Scan, Store, Update, Usage},
     tree::{Items, Kind, ROOT_ITEM, Tree},
 };
@@ -71,7 +72,12 @@ fn update(folders: &[&str], progress: Progress, limits: Option<Limits>) -> Updat
         limits,
         notice: None,
         comparison: Comparison::Pending,
+        nix: Nix::Pending,
     }
+}
+
+fn no_packages() -> Result<Installed, String> {
+    Err("The store wasn't read.".into())
 }
 
 fn nothing_saved() -> Store {
@@ -129,7 +135,7 @@ fn a_scanner_that_fails_midway_starts_the_limited_scan() {
 }
 
 fn fallback_reason(command: Command) -> String {
-    let scan = Scan::start(command, nothing_saved(), || {});
+    let scan = Scan::start(command, nothing_saved(), no_packages, || {});
     std::iter::from_fn(|| scan.wait())
         .find_map(|update| update.limits)
         .unwrap()
@@ -158,7 +164,7 @@ fn new_results_keep_the_open_folder_or_its_nearest_surviving_parent() {
 fn idle_scan() -> Scan {
     let mut command = Command::new("sleep");
     command.arg("987.25");
-    let scan = Scan::start(command, nothing_saved(), || {});
+    let scan = Scan::start(command, nothing_saved(), no_packages, || {});
     scan.wait();
     scan
 }
@@ -174,7 +180,7 @@ fn is_running(argument: &str) -> bool {
 fn closing_the_window_stops_the_scanner() {
     let mut command = Command::new("sleep");
     command.arg("986.75");
-    let scan = Scan::start(command, nothing_saved(), || {});
+    let scan = Scan::start(command, nothing_saved(), no_packages, || {});
     let deadline = Instant::now() + Duration::from_secs(5);
     while !is_running("986.75") {
         assert!(Instant::now() < deadline, "the scanner never started");
@@ -329,4 +335,30 @@ fn the_reclaim_tab_says_whether_an_empty_list_is_final() {
     app.show_update(update(&["srv"], Progress::Finished, None));
     let text = shown_text(&mut app, &ctx);
     assert!(text.contains("Nothing to reclaim"), "{text}");
+}
+
+#[test]
+fn the_nix_tab_says_why_it_is_empty() {
+    let ctx = Context::default();
+    let mut app = App::scanning(&ctx, |_| idle_scan());
+    app.show_update(update(&["srv"], Progress::Scanning { share: None }, None));
+    shown_text(&mut app, &ctx);
+    app.show_nix(0.0);
+    assert_eq!(app.open_folder(), "/");
+    for (nix, expected) in [
+        (Nix::Pending, "Ready when this scan finishes."),
+        (Nix::Absent, "This disk has no Nix store."),
+        (
+            Nix::Unknown("nix-store failed: busy.".into()),
+            "nix-store failed: busy.",
+        ),
+    ] {
+        app.show_update(Update {
+            nix,
+            ..update(&["srv"], Progress::Finished, None)
+        });
+        let text = shown_text(&mut app, &ctx);
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("Keep the newest"), "{text}");
+    }
 }
