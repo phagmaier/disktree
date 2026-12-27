@@ -158,6 +158,11 @@ impl Trash {
     }
 
     pub fn remove(&self, item: &InTrash) -> Result<(), Problem> {
+        self.check(item)?;
+        self.remove_checked(&item.name, item.identity)
+    }
+
+    pub fn check(&self, item: &InTrash) -> Result<(), Problem> {
         let identity = identity_in(&self.files, &item.name)?;
         if identity != item.identity {
             return Err(Problem::Changed);
@@ -174,8 +179,7 @@ impl Trash {
             let owner = fstat(&self.files).map_err(failed)?.st_uid;
             check_removable(&self.files, &item.name, identity.device, owner)?;
         }
-        found.check_mounts(&item.path)?;
-        self.remove_checked(&item.name, identity)
+        found.check_mounts(&item.path)
     }
 
     fn remove_checked(&self, name: &OsStr, identity: Identity) -> Result<(), Problem> {

@@ -207,9 +207,15 @@ fn result(ui: &mut Ui, tree: &Tree, node: NodeId, active: bool) -> bool {
         let baseline = BODY_STRONG.baseline_in_line(content.top(), LINE_HEIGHT);
         text::draw(painter, content.left(), baseline, name, INK);
     }
+    let mut is_path_whole = false;
     if let Some(label) = text::fit_end(painter, &path, BODY, content.width()) {
+        is_path_whole = label.text() == path;
         let baseline = BODY.baseline_in_line(content.bottom() - LINE_HEIGHT, LINE_HEIGHT);
         text::draw(painter, content.left(), baseline, label, MID);
     }
-    response.on_hover_text(path).clicked()
+    if is_path_whole {
+        response.clicked()
+    } else {
+        response.on_hover_text(path).clicked()
+    }
 }

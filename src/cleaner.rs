@@ -53,7 +53,10 @@ pub struct Chosen {
 pub enum Action {
     Trash(Vec<Chosen>),
     Undo,
-    Empty(Vec<InTrash>),
+    Empty {
+        items: Vec<InTrash>,
+        is_everything: bool,
+    },
     Collect {
         machine: Arc<dyn Machine>,
         generations: Vec<Generation>,
@@ -213,7 +216,10 @@ pub fn run(
         let notice = match action {
             Action::Trash(chosen) => work.trash(chosen),
             Action::Undo => work.undo(),
-            Action::Empty(items) => work.empty(&items),
+            Action::Empty {
+                items,
+                is_everything,
+            } => work.empty(&items, is_everything),
             Action::Collect {
                 machine,
                 generations,
@@ -262,8 +268,11 @@ pub fn run(
 
 impl Survey {
     pub fn update_trash(&mut self, changes: TrashChanges) {
-        for item in &changes.added {
-            self.refused_trash.remove(&item.path);
+        for path in changes.added.iter().map(|item| &item.path) {
+            self.refused_trash.remove(path);
+        }
+        for path in &changes.removed {
+            self.refused_trash.remove(path);
         }
         if let Ok(items) = &mut self.trash {
             if !changes.removed.is_empty() {
@@ -302,15 +311,20 @@ impl Survey {
             }
             home.review(&path)
         };
+        let trash = home
+            .review_trash()
+            .map_err(|error| format!("The trash can't be read: {error}."));
+        let unremovable = home.unremovable_trash(trash.as_deref().unwrap_or_default());
         Self {
             items: wanted
                 .iter()
                 .map(|wanted| (wanted.shown.clone(), review(wanted)))
                 .collect(),
-            trash: home
-                .review_trash()
-                .map_err(|error| format!("The trash can't be read: {error}.")),
-            refused_trash: HashMap::new(),
+            trash,
+            refused_trash: unremovable
+                .into_iter()
+                .map(|skipped| (skipped.path, skipped.problem))
+                .collect(),
         }
     }
 }
@@ -328,16 +342,30 @@ impl Work<'_> {
     fn trash(&mut self, chosen: Vec<Chosen>) -> Notice {
         let items: Vec<_> = chosen.iter().map(|item| item.reviewed.clone()).collect();
         let moved = self.home.move_to_trash(&items);
+        let home = &self.home.folder;
+        self.trash.added = moved
+            .trashed
+            .iter()
+            .map(|item| item.in_trash(home))
+            .collect();
+        self.refused_trash = self.home.unremovable_trash(&self.trash.added);
         let mut bytes = 0;
         for item in &chosen {
-            let is_moved = |trashed: &Trashed| trashed.original == item.reviewed.path;
-            if moved.trashed.iter().any(is_moved) {
+            let is_moved = |trashed: &&Trashed| trashed.original == item.reviewed.path;
+            if let Some(trashed) = moved.trashed.iter().find(is_moved) {
                 self.trashed.push(item.shown.clone());
-                bytes += item.bytes;
+                let path = trashed.path_in_trash(home);
+                if self.refused_trash.iter().all(|stays| stays.path != path) {
+                    bytes += item.bytes;
+                }
             }
         }
         let text = match moved.trashed.len() {
             0 => "Nothing was moved to the trash.".to_owned(),
+            count if self.refused_trash.len() == count => format!(
+                "Moved {} to the trash, but your account can't empty it.",
+                items_counted(count)
+            ),
             count => format!(
                 "Moved {} to the trash. Empty it to free up to {}.",
                 items_counted(count),
@@ -351,11 +379,6 @@ impl Work<'_> {
                 name_in_trash: Some(item.name.to_string_lossy().into_owned()),
             }));
         if !moved.trashed.is_empty() {
-            self.trash.added = moved
-                .trashed
-                .iter()
-                .map(|item| item.in_trash(&self.home.folder))
-                .collect();
             self.history.undoable.push(moved.trashed);
         }
         let left = explained(&moved.skipped);
@@ -418,7 +441,7 @@ impl Work<'_> {
         }
     }
 
-    fn empty(&mut self, items: &[InTrash]) -> Notice {
+    fn empty(&mut self, items: &[InTrash], is_everything: bool) -> Notice {
         let trash = self.home.folder.join(TRASH);
         let before = current_usage().free;
         let skipped = self.home.empty_trash(items);
@@ -440,7 +463,7 @@ impl Work<'_> {
         let removed = items_counted(items.len() - skipped.len());
         let partly = items_counted(partly_removed);
         let text = match (items.len() - skipped.len(), partly_removed) {
-            _ if skipped.is_empty() => "Emptied the trash.".to_owned(),
+            _ if skipped.is_empty() && is_everything => "Emptied the trash.".to_owned(),
             (0, 0) => "Nothing in the trash was removed.".to_owned(),
             (0, _) => format!("Removed only part of {partly} in the trash."),
             (_, 0) => format!("Removed {removed} from the trash."),

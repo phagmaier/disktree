@@ -359,7 +359,13 @@ impl App {
                 let trash = survey.map(Survey::removable_trash).unwrap_or_default();
                 if !trash.is_empty() {
                     let text = "Emptying the trash. This can take a few minutes.".to_owned();
-                    self.start(Action::Empty(trash), text, ui.ctx());
+                    let is_everything =
+                        survey.is_some_and(|survey| survey.refused_trash.is_empty());
+                    let action = Action::Empty {
+                        items: trash,
+                        is_everything,
+                    };
+                    self.start(action, text, ui.ctx());
                 }
             }
             Some(Choice::Collect) if can_collect => {

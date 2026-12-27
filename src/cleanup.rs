@@ -208,13 +208,29 @@ impl Home {
         }
     }
 
+    pub fn unremovable_trash(&self, items: &[InTrash]) -> Vec<Skipped> {
+        self.each_in_trash(items, Trash::check)
+    }
+
     pub fn empty_trash(&self, items: &[InTrash]) -> Vec<Skipped> {
+        self.each_in_trash(items, Trash::remove)
+    }
+
+    fn each_in_trash(
+        &self,
+        items: &[InTrash],
+        act: impl Fn(&Trash, &InTrash) -> Result<(), Problem>,
+    ) -> Vec<Skipped> {
         let trash = self.open().and_then(|home| Trash::open(&home));
-        let remove = |item: &InTrash| match &trash {
-            Ok(trash) => trash.remove(item),
+        let attempt = |item: &InTrash| match &trash {
+            Ok(trash) => act(trash, item),
             Err(error) => Err(failed(*error)),
         };
-        skipped(items.iter().map(|item| (item.path.as_path(), remove(item))))
+        skipped(
+            items
+                .iter()
+                .map(|item| (item.path.as_path(), attempt(item))),
+        )
     }
 
     fn open(&self) -> Result<OwnedFd, Errno> {

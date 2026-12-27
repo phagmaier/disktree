@@ -1471,6 +1471,29 @@ fn trash_that_could_not_be_emptied_leaves_the_estimate_until_the_review_reopens(
 }
 
 #[test]
+fn trash_that_cannot_be_emptied_is_refused_before_anything_is_tried() {
+    let mut session = Session::with_files(&[
+        (".local/share/Trash/files/film", 5_000_000_000),
+        (".local/share/Trash/files/disk/image", 2_000_000_000),
+    ]);
+    let created = Command::new("btrfs")
+        .args(["subvolume", "create"])
+        .arg(session.at(TRASH).join("files/disk/nested"))
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    session.click("Review trash");
+    session.wait_until("the check never ends", |session| {
+        session.shows("Hold to permanently delete 1 item")
+    });
+    assert_eq!(session.estimate(TRASH_FREES).unwrap(), "5.0 GB");
+    assert!(session.shows("It is on, or holds, a mounted folder or nested subvolume."));
+    session.act("Hold to permanently delete 1 item");
+    assert!(session.shows("Removed 1 item from the trash."));
+    assert!(session.at(TRASH).join("files/disk/image").exists());
+}
+
+#[test]
 fn a_failed_move_says_how_to_try_again() {
     let mut session = Session::with_files(&[
         ("letter", 1_000_000_000),

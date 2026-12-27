@@ -203,7 +203,7 @@ impl Panel {
         let height = detail
             .as_ref()
             .map_or(0.0, |detail| detail.height.min(room));
-        let top = (area.bottom() - height - summary_height).round();
+        let top = (area.bottom() - height - summary_height).floor();
         let list = content.with_max_y(top);
         self.follows_focus |= list.height() < self.list_height;
         self.list_height = list.height();

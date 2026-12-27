@@ -1,4 +1,4 @@
-use eframe::egui::Color32;
+use eframe::egui::{Color32, Context, CornerRadius, Shadow, Stroke};
 
 use crate::tree::Kind;
 
@@ -27,6 +27,19 @@ pub const LEGEND: [(Kind, &str); 5] = [
     (Kind::Media, "Media"),
     (Kind::System, "System"),
 ];
+
+pub fn style_popups_and_text_fields(ctx: &Context) {
+    ctx.all_styles_mut(|style| {
+        let visuals = &mut style.visuals;
+        visuals.menu_corner_radius = CornerRadius::ZERO;
+        visuals.popup_shadow = Shadow::NONE;
+        visuals.window_fill = DEEP;
+        visuals.window_stroke = Stroke::new(1.0, LINE);
+        visuals.text_cursor.stroke.color = INK;
+        visuals.selection.bg_fill = LINE;
+        visuals.selection.stroke.color = INK;
+    });
+}
 
 pub fn kind_color(kind: Kind) -> Color32 {
     match kind {

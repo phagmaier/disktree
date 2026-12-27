@@ -475,6 +475,25 @@ fn a_long_selection_and_wrapped_notices_leave_room_for_the_map_and_list() {
 }
 
 #[test]
+fn short_notices_take_only_the_height_they_need() {
+    let ctx = Context::default();
+    let mut app = App::sample(&ctx);
+    app.show_update(Update {
+        notice: Some("This scan couldn't be saved.".into()),
+        ..update(&["srv"], Progress::Finished, None)
+    });
+    for width in [720.0, 1440.0] {
+        let texts = shown_texts(&mut app, &ctx, width);
+        let bottom_of = |wanted: &str| {
+            let (_, rect) = texts.iter().find(|(text, _)| text == wanted).unwrap();
+            rect.bottom()
+        };
+        let gap = bottom_of("Whole disk") - bottom_of("This scan couldn't be saved.");
+        assert!(gap < 60.0, "{gap} at {width}");
+    }
+}
+
+#[test]
 fn selecting_during_the_first_scan_keeps_the_view_there() {
     let ctx = Context::default();
     let mut app = App::scanning(&ctx, |_, _| idle_scan());

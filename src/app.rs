@@ -30,7 +30,7 @@ use crate::{
     stripes::Stripes,
     tabs::{Places, Tab},
     text::{self, TextStyle},
-    theme::{BACKGROUND, HOVER, INK, LEGEND, LINE, MID, ON_RED, RED, SURFACE, kind_color},
+    theme::{self, BACKGROUND, HOVER, INK, LEGEND, LINE, MID, ON_RED, RED, SURFACE, kind_color},
     tree::{Items, Kind, NodeId, Tree},
 };
 
@@ -168,6 +168,7 @@ impl App {
         start_scan: Option<StartScan>,
     ) -> Self {
         ctx.set_theme(egui::Theme::Dark);
+        theme::style_popups_and_text_fields(ctx);
         text::install_font(ctx);
         let places = Places::new(&home.folder.to_string_lossy());
         let findings = Arc::new(findings);
@@ -760,7 +761,7 @@ impl App {
             let area =
                 Rect::from_min_max(pos2(left, top), pos2(right, top + window.height() * 0.12));
             let builder = UiBuilder::new().max_rect(area).id_salt("notices");
-            bottom = ui
+            let height = ui
                 .scope_builder(builder, |ui| {
                     ui.set_clip_rect(area.intersect(ui.clip_rect()));
                     style_scroll_bar(ui);
@@ -775,10 +776,11 @@ impl App {
                                 ui.painter().galley(line.min, galley, INK);
                             }
                         })
-                        .inner_rect
-                        .bottom()
+                        .content_size
+                        .y
                 })
                 .inner;
+            bottom = top + height.min(area.height());
         }
         (bottom + if narrow { 8.0 } else { 14.0 }, is_review_wanted)
     }
