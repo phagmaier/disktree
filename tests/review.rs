@@ -401,6 +401,70 @@ fn a_refused_or_changed_item_is_named_and_stays_while_the_rest_moves() {
 }
 
 #[test]
+fn emptying_the_trash_does_not_approve_a_replacement_on_the_cleanup_list() {
+    let mut session = Session::with_files(&[
+        ("report", 2_000_000_000),
+        (".local/share/Trash/files/old", 1_000_000_000),
+    ]);
+    session.list("report");
+    session.review();
+    let report = session.at("report");
+    fs::rename(&report, session.at("original")).unwrap();
+    fs::write(&report, "new work").unwrap();
+    session.act("Hold to permanently delete 1 item");
+    session.act("Hold to move 1 item to trash");
+    assert_eq!(fs::read_to_string(&report).unwrap(), "new work");
+    assert!(session.shows("It changed after you reviewed it."));
+    session.press(Key::Escape);
+    session.send(vec![]);
+    session.review();
+    session.act("Hold to move 1 item to trash");
+    assert!(!report.exists());
+}
+
+#[test]
+fn moving_a_file_does_not_approve_other_changes_in_the_trash() {
+    let mut session = Session::with_files(&[
+        ("report", 2_000_000_000),
+        (".local/share/Trash/files/old", 1_000_000_000),
+    ]);
+    session.list("report");
+    session.review();
+    let files = session.at(TRASH).join("files");
+    fs::rename(files.join("old"), files.join("renamed")).unwrap();
+    fs::write(files.join("old"), "replacement").unwrap();
+    session.act("Hold to move 1 item to trash");
+    session.act("Hold to permanently delete 2 items");
+    assert!(session.shows("It changed after you reviewed it."));
+    assert_eq!(
+        fs::read_to_string(files.join("old")).unwrap(),
+        "replacement"
+    );
+    assert!(files.join("renamed").exists());
+    assert!(!files.join("report").exists());
+}
+
+#[test]
+fn the_review_names_even_the_smallest_item_before_emptying_the_trash() {
+    let paths: Vec<_> = (1..=13)
+        .map(|n| format!("{TRASH}/files/item-{n}"))
+        .collect();
+    let files: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| (path.as_str(), (index as u64 + 1) * 1_000_000))
+        .collect();
+    let mut session = Session::with_files(&files);
+    session.click("Review trash");
+    session.wait_until("the trash was not checked", |session| {
+        session.shows("Hold to permanently delete 13 items")
+    });
+    let smallest = session.shown(&paths[0]);
+    let texts = session.texts();
+    let (_, row) = texts.iter().find(|(text, _)| *text == smallest).unwrap();
+    assert!(row.bottom() < session.position_of("Hold to permanently delete").y);
+}
+#[test]
 fn nothing_can_be_removed_until_the_scan_finishes() {
     let files = [("letter", 3_000_000_000), ("notes", 1_000_000_000)];
     let mut session = Session::scanning(&files);
@@ -620,7 +684,8 @@ struct FakeMachine(Mutex<FakeStore>);
 struct FakeStore {
     generations: Vec<u32>,
     packages: Vec<String>,
-    booted: u32,
+    booted: Option<u32>,
+    replaced: Option<u32>,
     refused: Option<&'static str>,
     held: Vec<&'static str>,
     is_unreadable: bool,
@@ -637,7 +702,8 @@ impl FakeMachine {
         Arc::new(Self(Mutex::new(FakeStore {
             generations: (1..=count).collect(),
             packages: systems.chain(others).collect(),
-            booted: count,
+            booted: Some(count),
+            replaced: None,
             refused: None,
             held: Vec::new(),
             is_unreadable: false,
@@ -673,7 +739,11 @@ impl Machine for FakeMachine {
         let generation = |&number: &u32| InstalledGeneration {
             number,
             created: Timestamp::from_second(i64::from(number) * 86_400).unwrap(),
-            system: format!("s{number}"),
+            system: if store.replaced == Some(number) {
+                "different-system".into()
+            } else {
+                format!("s{number}")
+            },
         };
         Ok(Installed {
             packages: Packages {
@@ -683,7 +753,7 @@ impl Machine for FakeMachine {
             generations: store.generations.iter().map(generation).collect(),
             current: Some(newest),
             running: Some(format!("s{newest}")),
-            booted: Some(format!("s{}", store.booted)),
+            booted: store.booted.map(|number| format!("s{number}")),
             roots: store.held.iter().map(|&name| name.to_owned()).collect(),
         })
     }
@@ -817,7 +887,7 @@ fn nothing_is_removed_when_a_reviewed_generation_became_protected() {
     let mut session = Session::with_store(&machine);
     session.click("Add to cleanup list");
     session.review();
-    machine.0.lock().unwrap().booted = 2;
+    machine.0.lock().unwrap().booted = Some(2);
     session.act("Hold to permanently remove 2 generations");
     assert!(machine.commands().is_empty());
     assert!(session.shows("The system generations changed after you reviewed them."));
@@ -825,6 +895,66 @@ fn nothing_is_removed_when_a_reviewed_generation_became_protected() {
     assert!(!session.shows("Generation 2"));
 }
 
+#[test]
+fn no_generation_is_removed_if_the_booted_system_cannot_be_identified() {
+    let machine = FakeMachine::with_generations(7);
+    let mut session = Session::with_store(&machine);
+    session.click("Add to cleanup list");
+    session.review();
+    machine.0.lock().unwrap().booted = None;
+    session.act("Hold to permanently remove 2 generations");
+    assert!(machine.commands().is_empty());
+    assert!(session.shows("couldn't identify the generations that must be kept"));
+}
+
+#[test]
+fn a_generation_that_moved_into_the_newest_five_is_kept() {
+    let machine = FakeMachine::with_generations(7);
+    let mut session = Session::with_store(&machine);
+    session.click("Add to cleanup list");
+    session.review();
+    machine.0.lock().unwrap().generations.retain(|&n| n != 4);
+    session.act("Hold to permanently remove 2 generations");
+    assert!(machine.commands().is_empty());
+    assert!(session.shows("The system generations changed after you reviewed them."));
+    assert!(session.shows("Hold to permanently remove 1 generation"));
+}
+
+#[test]
+fn a_generation_with_the_same_number_and_date_but_a_different_system_is_not_removed() {
+    let machine = FakeMachine::with_generations(7);
+    let mut session = Session::with_store(&machine);
+    session.click("Add to cleanup list");
+    session.review();
+    machine.0.lock().unwrap().replaced = Some(1);
+    session.act("Hold to permanently remove 2 generations");
+    assert!(machine.commands().is_empty());
+    assert!(session.shows("The system generations changed after you reviewed them."));
+}
+
+#[test]
+fn a_missing_reviewed_generation_stops_both_commands() {
+    let machine = FakeMachine::with_generations(7);
+    let mut session = Session::with_store(&machine);
+    session.click("Add to cleanup list");
+    session.review();
+    machine.0.lock().unwrap().generations.retain(|&n| n != 1);
+    session.act("Hold to permanently remove 2 generations");
+    assert!(machine.commands().is_empty());
+    assert!(session.shows("The system generations changed after you reviewed them."));
+}
+
+#[test]
+fn collecting_without_removing_generations_still_requires_readable_records() {
+    let machine = FakeMachine::with_generations(3);
+    let mut session = Session::with_store(&machine);
+    session.click("Add to cleanup list");
+    session.review();
+    machine.0.lock().unwrap().is_unreadable = true;
+    session.act("Hold to permanently remove 1 package");
+    assert!(machine.commands().is_empty());
+    assert!(session.shows("Nix is busy."));
+}
 #[test]
 fn unused_packages_can_go_while_every_generation_stays() {
     let machine = FakeMachine::with_generations(3);
@@ -864,6 +994,28 @@ fn the_review_counts_what_changed_in_the_store_since_the_scan() {
     });
     assert!(session.shows("/nix/store/newer"));
     assert!(machine.commands().is_empty());
+}
+
+#[test]
+fn a_file_cannot_be_moved_while_the_rest_of_the_review_is_still_being_checked() {
+    let machine = FakeMachine::with_generations(7);
+    let mut session = Session::with_store(&machine);
+    session.click("Add to cleanup list");
+    session.list("notes");
+    let busy = machine.0.lock().unwrap();
+    session.click("Review cleanup");
+    session.wait_until("the file check never ends", |session| {
+        session.shows("Checking what Nix") && !session.shows("Checking these items")
+    });
+    session.hold("Hold to move 1 item", 2.0);
+    assert!(!session.app.is_cleaning());
+    assert!(session.at("notes").exists());
+    drop(busy);
+    session.wait_until("Nix check never ends", |session| {
+        !session.shows("Checking what Nix")
+    });
+    session.act("Hold to move 1 item");
+    assert!(session.at(TRASH).join("files/notes").exists());
 }
 
 #[test]

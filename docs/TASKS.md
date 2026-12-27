@@ -4,18 +4,10 @@ Spec: [SPEC.md](SPEC.md)
 
 ## Status
 
-- Next: DT-012
-- Last done: DT-011
+- Next: M4 — detail the outline with `to-tasks` before implementing it.
+- Last done: DT-012. Reviewed `74086925979aac5e5d55c05854e3bb711eab01a6..0c6b1fe26201301fcd4a1154fdaea2334a8a30ab`, plus the scanner from `128a2af3954637e43e5c07f4364c0e8fbad94c0f` through the same tip.
+- At the user's next cleanup, if they remove generations twice within five minutes, check that the second removal asks for the password again. Don't remove generations just to test this.
 - To try a real scan without installing the module, build with `cargo build --release --workspace --bins --examples` and pass `scanner/run-with-access.sh` to the `scan_report`, `zoom_frames` or `launch_time` example. These add to the saved scans in `~/.local/state/disktree` unless `XDG_STATE_HOME` points elsewhere. The module's own check is `nix build .#checks.x86_64-linux.module`.
-
-## M3 — Safe cleanup
-
-- [ ] DT-012 — Review everything that can delete or has extra access
-  - Range: the commit before DT-009..the commit completing DT-011, plus the scanner from DT-003
-  - `App::acting_in` is what lets a window remove anything. Only `src/main.rs` calls it with the real home; tests use temporary ones, and the examples never call it.
-  - Not yet seen on a real machine: that a second generation removal within five minutes asks for the password again. Check it at the user's next cleanup; don't remove generations just for this.
-  - `App::managing` does the same for generations and the Nix store. Only `src/main.rs` passes it `ThisMachine`; tests use a fake that runs nothing.
-  - Check that no path skips the review screen, that no reviewed item can be swapped before it is moved, and that the scanner can't be made to write, run a program or read file contents.
 
 ## M4 — Replace the old app (outline)
 

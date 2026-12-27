@@ -387,6 +387,36 @@ fn a_folder_swapped_for_a_link_since_the_review_never_leads_outside_home() {
 }
 
 #[test]
+fn replacing_home_with_a_link_cannot_redirect_cleanup_or_the_trash() {
+    let (_folder, place) = temporary();
+    let letter = place.file("letter");
+    let reviewed = [place.review(&letter)];
+    let outside = place.outside("letter");
+    fs::hard_link(&letter, &outside).unwrap();
+    fs::rename(&place.home.folder, place.root.join("moved")).unwrap();
+    symlink(place.outside(""), &place.home.folder).unwrap();
+    let moved = place.home.move_to_trash(&reviewed);
+    assert!(moved.trashed.is_empty());
+    assert_eq!(read(outside), "letter");
+    assert!(!place.outside(TRASH).exists());
+    assert!(place.home.review_trash().is_err());
+}
+
+#[test]
+fn undo_does_not_restore_an_item_edited_in_the_trash() {
+    let (_folder, place) = temporary();
+    let letter = place.file("letter");
+    set_edited(&letter, 60);
+    let moved = place.home.move_to_trash(&[place.review(&letter)]);
+    let trashed = place.at(TRASH).join("files/letter");
+    fs::write(&trashed, "edited").unwrap();
+    let skipped = place.home.undo(&moved.trashed);
+    assert!(matches!(problem_with(&skipped, &letter), Problem::Changed));
+    assert!(!letter.exists());
+    assert_eq!(read(trashed), "edited");
+    assert_eq!(place.trash_records(), ["letter.trashinfo"]);
+}
+#[test]
 fn a_failed_move_leaves_the_item_in_place_and_says_why_while_the_rest_moves() {
     let (_folder, place) = temporary();
     let locked = place.file("locked/file");

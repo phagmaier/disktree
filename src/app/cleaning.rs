@@ -272,7 +272,9 @@ impl App {
             self.cleaning.collects = false;
         }
         if let Some(page) = &mut self.cleaning.page {
-            page.survey = Some(outcome.survey);
+            if let Some(survey) = &mut page.survey {
+                survey.update_trash(outcome.trash);
+            }
             match outcome.collection {
                 Some(Collection::Stopped(plan)) => page.plan = plan,
                 Some(Collection::Finished) => {}
@@ -294,7 +296,7 @@ impl App {
         let movable = items.iter().filter(|(_, is_refused)| !is_refused).count();
         let items: Vec<_> = items.into_iter().map(|(item, _)| item).collect();
         let waiting = if self.cleaning.actor.is_none() {
-            Some("This window only shows sample data, so nothing can be removed.")
+            Some("This window can't verify your home folder, so nothing can be removed.")
         } else if !self.is_scanned() {
             Some("Ready when this scan finishes.")
         } else if is_busy {
@@ -303,6 +305,8 @@ impl App {
             Some("Checking these items before anything can be removed.")
         } else if survey.is_none() {
             Some("These items couldn't be checked, so nothing can be removed.")
+        } else if page.planning.is_some() {
+            Some("Checking what Nix still uses before anything can be removed.")
         } else {
             None
         };
@@ -310,12 +314,8 @@ impl App {
             plan: page.plan.as_ref().map_err(String::as_str),
             waiting: if self.cleaning.machine.is_none() {
                 Some("This window can't remove anything from the Nix store.")
-            } else if !self.is_scanned() {
-                Some("Ready when this scan finishes.")
             } else {
-                let is_checking = page.planning.is_some();
-                is_checking
-                    .then_some("Checking what Nix still uses before anything can be removed.")
+                waiting
             },
         });
         let can_collect = !is_busy
@@ -367,6 +367,9 @@ impl App {
             }
             _ => {}
         }
+        if !is_busy && self.is_cleaning() {
+            page.review = Review::default();
+        }
         self.cleaning.page = Some(page);
     }
 
@@ -401,7 +404,6 @@ impl App {
             home,
             self.scanned.clone(),
             self.cleaning.history.clone(),
-            self.wanted(),
             move || ctx.request_repaint(),
         ));
     }
@@ -472,8 +474,7 @@ impl App {
             } else {
                 total
             },
-            count: sizes.len(),
-            largest: sizes
+            items: sizes
                 .into_iter()
                 .map(|(path, bytes)| (path, bytes.map_or("Not measured".to_owned(), format::size)))
                 .collect(),

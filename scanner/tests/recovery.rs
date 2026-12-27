@@ -216,6 +216,24 @@ fn seal(block: &mut [u8]) {
 }
 
 #[test]
+fn changing_only_inline_file_contents_does_not_change_the_scanner_output() {
+    let (mut image, _) = image::before();
+    let before = run(&image).unwrap();
+    let mut changed = false;
+    for (_, block) in image.blocks_mut() {
+        if let Some(start) = block.windows(4).position(|bytes| bytes == b"tiny") {
+            block[start..start + 4].copy_from_slice(b"edit");
+            seal(block);
+            changed = true;
+        }
+    }
+    assert!(changed, "the fixture needs the inline file from make.sh");
+    let after = run(&image).unwrap();
+    assert!(after.contents == before.contents);
+    assert_eq!(after.plans, before.plans);
+}
+
+#[test]
 fn nonsense_behind_a_valid_checksum_never_panics() {
     let (whole, _) = image::before();
     for (offset, value) in [

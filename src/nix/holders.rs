@@ -93,6 +93,7 @@ impl Holdings {
                 Generation {
                     number: generation.number,
                     created: generation.created,
+                    system: generation.system.clone(),
                     role,
                     is_protected: position < FEWEST_KEPT
                         || role.is_some()

@@ -37,6 +37,12 @@ pub struct Survey {
     pub trash: Result<Vec<InTrash>, String>,
 }
 
+#[derive(Default)]
+pub struct TrashChanges {
+    added: Vec<InTrash>,
+    removed: HashSet<PathBuf>,
+}
+
 pub struct Chosen {
     pub shown: String,
     pub reviewed: Reviewed,
@@ -85,7 +91,7 @@ pub struct Outcome {
     pub trashed: Vec<String>,
     pub notice: Notice,
     pub usage: Usage,
-    pub survey: Survey,
+    pub trash: TrashChanges,
     pub collection: Option<Collection>,
 }
 
@@ -176,7 +182,6 @@ pub fn run(
     home: Arc<Home>,
     scanned: Arc<Findings>,
     history: History,
-    wanted: Vec<Wanted>,
     notify: impl FnOnce() + Send + 'static,
 ) -> Task<Outcome> {
     Task::start(notify, move || {
@@ -184,6 +189,7 @@ pub fn run(
         let mut work = Work {
             home: &home,
             history,
+            trash: TrashChanges::default(),
             trashed: Vec::new(),
         };
         let mut stopped = None;
@@ -197,7 +203,7 @@ pub fn run(
                 generations,
                 kept,
             } => {
-                let removal = remove(&*machine, &generations);
+                let removal = remove(&*machine, &generations, kept);
                 is_collected = removal.problem.is_none();
                 let notice = work.collect(&removal, &scanned.tree, free_before);
                 stopped = (!is_collected).then_some((removal, kept));
@@ -205,12 +211,11 @@ pub fn run(
             }
         };
         let Work {
-            history, trashed, ..
+            history,
+            trash,
+            trashed,
+            ..
         } = work;
-        let still_wanted: Vec<_> = wanted
-            .into_iter()
-            .filter(|wanted| !trashed.contains(&wanted.shown))
-            .collect();
         let findings = history.applied_to(&scanned, &home);
         let collection = if is_collected {
             Some(Collection::Finished)
@@ -225,7 +230,7 @@ pub fn run(
         };
         Outcome {
             collection,
-            survey: Survey::of(&home, &still_wanted),
+            trash,
             usage: current_usage(),
             history,
             findings,
@@ -236,6 +241,19 @@ pub fn run(
 }
 
 impl Survey {
+    pub fn update_trash(&mut self, changes: TrashChanges) {
+        if let Ok(items) = &mut self.trash {
+            if !changes.removed.is_empty() {
+                items.retain(|item| !changes.removed.contains(&item.path));
+            }
+            if !items.is_empty() && !changes.added.is_empty() {
+                let added: HashSet<_> = changes.added.iter().map(|item| &item.path).collect();
+                items.retain(|item| !added.contains(&item.path));
+            }
+            items.extend(changes.added);
+        }
+    }
+
     fn of(home: &Home, wanted: &[Wanted]) -> Self {
         let review = |wanted: &Wanted| {
             let mut path = home.locate(&wanted.shown)?;
@@ -259,6 +277,7 @@ impl Survey {
 struct Work<'a> {
     home: &'a Home,
     history: History,
+    trash: TrashChanges,
     trashed: Vec<String>,
 }
 
@@ -289,6 +308,11 @@ impl Work<'_> {
                 name_in_trash: Some(item.name.to_string_lossy().into_owned()),
             }));
         if !moved.trashed.is_empty() {
+            self.trash.added = moved
+                .trashed
+                .iter()
+                .map(|item| item.in_trash(&self.home.folder))
+                .collect();
             self.history.undoable.push(moved.trashed);
         }
         Notice {
@@ -304,6 +328,9 @@ impl Work<'_> {
             .into_iter()
             .partition(|item| skipped.iter().any(|skipped| skipped.path == item.original));
         for item in &restored {
+            self.trash
+                .removed
+                .insert(item.path_in_trash(&self.home.folder));
             let from = item.original.to_string_lossy();
             let name = item.name.to_string_lossy();
             self.history.moves.retain(|moved| {
@@ -413,6 +440,7 @@ impl Work<'_> {
     }
 
     fn forget(&mut self, trash: &Path, item: &InTrash) {
+        self.trash.removed.insert(item.path.clone());
         self.forget_way_back(item);
         self.history.partly_removed.remove(&item.path);
         let Some(name) = item.path.file_name() else {

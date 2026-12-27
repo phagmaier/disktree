@@ -53,6 +53,7 @@ pub struct Store {
 pub struct Generation {
     pub number: u32,
     pub created: Timestamp,
+    pub(crate) system: String,
     pub role: Option<Role>,
     pub is_protected: bool,
     pub alone: u64,

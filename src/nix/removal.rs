@@ -124,18 +124,23 @@ fn collect_unused() -> Command {
     command
 }
 
-pub fn remove(machine: &dyn Machine, reviewed: &[Generation]) -> Removal {
-    let before = machine.packages_on_disk().unwrap_or_default();
+pub fn remove(machine: &dyn Machine, reviewed: &[Generation], kept: usize) -> Removal {
+    let before = machine.packages_on_disk().ok();
     let mut was_tried = false;
     let mut is_deleted = false;
-    let result = check(machine, reviewed).and_then(|()| {
+    let mut run = || {
+        if before.is_none() {
+            return Err("The Nix store couldn't be read.".to_owned());
+        }
+        check(machine, reviewed, kept)?;
         was_tried = true;
         if !reviewed.is_empty() {
             machine.run(delete_generations(reviewed))?;
             is_deleted = true;
         }
         machine.run(collect_unused())
-    });
+    };
+    let result = run();
     let is_finished = result.is_ok();
     let holdings = machine
         .installed()
@@ -149,9 +154,10 @@ pub fn remove(machine: &dyn Machine, reviewed: &[Generation]) -> Removal {
         _ => 0,
     };
     let on_disk = machine.packages_on_disk().ok();
-    let packages = on_disk
+    let packages = before
         .as_ref()
-        .map_or(0, |on_disk| before.difference(on_disk).count());
+        .zip(on_disk.as_ref())
+        .map_or(0, |(before, after)| before.difference(after).count());
     Removal {
         generations,
         packages,
@@ -162,13 +168,17 @@ pub fn remove(machine: &dyn Machine, reviewed: &[Generation]) -> Removal {
     }
 }
 
-fn check(machine: &dyn Machine, reviewed: &[Generation]) -> Result<(), String> {
+fn check(machine: &dyn Machine, reviewed: &[Generation], kept: usize) -> Result<(), String> {
+    let installed = machine.installed()?;
     if reviewed.is_empty() {
         return Ok(());
     }
-    let now = Holdings::new(machine.installed()?);
+    if installed.running.is_none() || installed.booted.is_none() || installed.current.is_none() {
+        return Err("Nix couldn't identify the generations that must be kept.".to_owned());
+    }
+    let now = Holdings::new(installed);
     let is_removable = |generation| {
-        find(&now, generation).is_some_and(|generation: &Generation| !generation.is_protected)
+        find(&now, generation).is_some_and(|(position, found)| !found.is_kept(position, kept))
     };
     if reviewed.iter().all(is_removable) {
         Ok(())
@@ -177,11 +187,16 @@ fn check(machine: &dyn Machine, reviewed: &[Generation]) -> Result<(), String> {
     }
 }
 
-fn find<'a>(holdings: &'a Holdings, wanted: &Generation) -> Option<&'a Generation> {
-    let mut generations = holdings.generations.iter();
-    generations.find(|generation| {
-        (generation.number, generation.created) == (wanted.number, wanted.created)
-    })
+fn find<'a>(holdings: &'a Holdings, wanted: &Generation) -> Option<(usize, &'a Generation)> {
+    holdings
+        .generations
+        .iter()
+        .enumerate()
+        .find(|(_, generation)| {
+            generation.number == wanted.number
+                && generation.created == wanted.created
+                && generation.system == wanted.system
+        })
 }
 
 #[cfg(test)]

@@ -10,9 +10,7 @@ use std::{
 
 use disktree_scanner::host;
 use rustix::{
-    fs::{
-        AtFlags, CWD, Dir, FileType, Mode, OFlags, ResolveFlags, StatxFlags, openat, openat2, statx,
-    },
+    fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, ResolveFlags, StatxFlags, openat2, statx},
     io::Errno,
     path::Arg,
 };
@@ -46,6 +44,7 @@ pub enum Problem {
     Gone,
     FolderGone,
     UnclearName,
+    LeftAt(PathBuf),
     PartlyRemoved(Box<Problem>),
     Failed(io::Error),
 }
@@ -59,10 +58,18 @@ impl Problem {
                 "It is on, or holds, a mounted folder or nested subvolume."
             }
             Self::Refused(Refusal::BehindLink) => "It is reached through a link.",
-            Self::Changed => "It changed after you reviewed it.",
+            Self::Changed => {
+                "It changed after you reviewed it. Reopen the review to check it again."
+            }
             Self::Gone => "It no longer exists.",
             Self::FolderGone => "The folder it was in no longer exists.",
             Self::UnclearName => "Its name can't be read exactly.",
+            Self::LeftAt(path) => {
+                return format!(
+                    "It couldn't be put back. Look for it at {}.",
+                    path.display()
+                );
+            }
             Self::PartlyRemoved(rest) => {
                 return format!(
                     "Only part of it was removed, and that part can't come back. The rest: {}",
@@ -139,7 +146,7 @@ impl Home {
 
     pub fn review(&self, item: &Path) -> Result<Reviewed, Problem> {
         let found = self.find(item)?;
-        found.check_contents()?;
+        found.check_contents(item)?;
         Ok(Reviewed {
             path: without_detours(item),
             identity: found.identity,
@@ -170,7 +177,7 @@ impl Home {
         if found.identity != item.identity {
             return Err(Problem::Changed);
         }
-        found.check_contents()?;
+        found.check_contents(&item.path)?;
         trash.take(&found, &item.path)
     }
 
@@ -211,7 +218,13 @@ impl Home {
     }
 
     fn open(&self) -> Result<OwnedFd, Errno> {
-        openat(CWD, &self.folder, FOLDER, Mode::empty())
+        openat2(
+            CWD,
+            &self.folder,
+            FOLDER,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        )
     }
 
     fn place_inside(&self, item: &Path) -> Result<PathBuf, Refusal> {
@@ -258,9 +271,12 @@ impl Home {
 }
 
 impl Found {
-    fn check_mounts(&self) -> Result<(), Problem> {
+    fn check_mounts(&self, expected: &Path) -> Result<(), Problem> {
         let real_parent = fs::read_link(format!("/proc/self/fd/{}", self.parent.as_raw_fd()));
         let real_path = real_parent.map_err(Problem::Failed)?.join(&self.name);
+        if real_path != expected {
+            return Err(Problem::Changed);
+        }
         let mounts = host::mounts().map_err(Problem::Failed)?;
         if mounts
             .iter()
@@ -271,16 +287,15 @@ impl Found {
         Ok(())
     }
 
-    fn check_contents(&self) -> Result<(), Problem> {
-        self.check_mounts()?;
-        if self.identity.kind != FileType::Directory {
-            return Ok(());
+    fn check_contents(&self, expected: &Path) -> Result<(), Problem> {
+        if self.identity.kind == FileType::Directory {
+            let folder = open_within(&self.parent, self.name.as_os_str(), self.identity.device)?;
+            if identity_of(&folder)? != self.identity {
+                return Err(Problem::Changed);
+            }
+            check_folders_inside(&folder, self.identity.device)?;
         }
-        let folder = open_within(&self.parent, self.name.as_os_str(), self.identity.device)?;
-        if identity_of(&folder)? != self.identity {
-            return Err(Problem::Changed);
-        }
-        check_folders_inside(&folder, self.identity.device)
+        self.check_mounts(expected)
     }
 }
 

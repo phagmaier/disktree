@@ -29,7 +29,6 @@ const COLUMN_GAP: f32 = 18.0;
 const HOLD_GAP: f32 = 16.0;
 const LINE_HEIGHT: f32 = 19.6;
 const SMALL_LINE_HEIGHT: f32 = 18.2;
-const LISTED_IN_TRASH: usize = 12;
 const MOST_ROWS: usize = 40;
 
 const TITLE: TextStyle = TextStyle::new(30.0, 800.0).tracked(-0.02);
@@ -49,8 +48,7 @@ pub struct Item {
 
 pub struct TrashContents {
     pub amount: String,
-    pub count: usize,
-    pub largest: Vec<(String, String)>,
+    pub items: Vec<(String, String)>,
 }
 
 pub struct OldPackages<'a> {
@@ -155,7 +153,7 @@ impl Review {
             choice = choice.or(chosen);
         }
         match &view.trash {
-            Ok(trash) if trash.count > 0 => {
+            Ok(trash) if !trash.items.is_empty() => {
                 let chosen = page.section(|page| self.show_trash(page, view, trash));
                 choice = choice.or(chosen);
             }
@@ -223,11 +221,11 @@ impl Review {
             MID,
             LINE_HEIGHT,
         );
-        for (path, amount) in trash.largest.iter().take(LISTED_IN_TRASH) {
+        for (path, amount) in &trash.items {
             page.item(path, amount, "", None);
         }
-        page.unlisted(trash.count - trash.largest.len().min(LISTED_IN_TRASH));
-        let label = format!("Hold to permanently delete {}", items_counted(trash.count));
+        let count = items_counted(trash.items.len());
+        let label = format!("Hold to permanently delete {count}");
         self.empty.relabel(label);
         let is_ready = view.waiting.is_none() && !view.is_busy;
         page.hold(&mut self.empty, is_ready, view.waiting)
@@ -325,7 +323,7 @@ impl Page<'_> {
 
     fn lay_out(&self, text: &str, style: TextStyle, height: f32, width: f32) -> Arc<Galley> {
         let parts = [(text, style, INK)];
-        text::paragraph(self.ui.painter(), &parts, width, height, MOST_ROWS)
+        text::paragraph(self.ui.painter(), &parts, width, height, usize::MAX)
     }
 
     fn line(&mut self, text: &str, style: TextStyle, color: Color32, height: f32) {

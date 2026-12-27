@@ -69,6 +69,7 @@ pub fn nix(tree: &Tree) -> Store {
             .enumerate()
             .map(|(position, &(number, day, gigabytes))| Generation {
                 number,
+                system: format!("nixos-system-{number}"),
                 created: format!("{day}T12:00:00Z")
                     .parse()
                     .expect("the sample dates are valid"),

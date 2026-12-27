@@ -15,6 +15,7 @@ use rustix::{
         mkdirat, openat, openat2, renameat_with, statat, unlinkat,
     },
     io::Errno,
+    rand::{GetRandomFlags, getrandom},
 };
 
 use super::{
@@ -40,6 +41,20 @@ pub struct InTrash {
     pub path: PathBuf,
     name: OsString,
     identity: Identity,
+}
+
+impl Trashed {
+    pub(crate) fn path_in_trash(&self, home: &Path) -> PathBuf {
+        home.join(TRASH).join(FILES).join(&self.name)
+    }
+
+    pub(crate) fn in_trash(&self, home: &Path) -> InTrash {
+        InTrash {
+            path: self.path_in_trash(home),
+            name: self.name.clone(),
+            identity: self.identity,
+        }
+    }
 }
 
 impl Identity {
@@ -96,14 +111,25 @@ impl Trash {
                 Err(Problem::Failed(error)) if is_taken(&error) => continue,
                 Err(problem) => return Err(problem),
             }
-            match rename(&found.parent, &found.name, &self.files, &name) {
-                Ok(()) => return self.confirm(found, original, name),
-                Err(error) => {
+            match move_checked(
+                &found.parent,
+                &found.name,
+                &self.files,
+                &name,
+                found.identity,
+            ) {
+                Ok(()) => {
+                    return Ok(Trashed {
+                        original: original.into(),
+                        name,
+                        identity: found.identity,
+                    });
+                }
+                Err(problem @ Problem::LeftAt(_)) => return Err(problem),
+                Err(problem) => {
                     self.remove_record(&name)?;
-                    match error {
-                        Errno::EXIST => {}
-                        Errno::NOENT => return Err(Problem::Gone),
-                        error => return Err(failed(error)),
+                    if !matches!(&problem, Problem::Failed(error) if is_taken(error)) {
+                        return Err(problem);
                     }
                 }
             }
@@ -111,24 +137,8 @@ impl Trash {
         Err(failed(Errno::EXIST))
     }
 
-    fn confirm(&self, found: &Found, original: &Path, name: OsString) -> Result<Trashed, Problem> {
-        if identity_in(&self.files, &name)?.is_same_file(&found.identity) {
-            return Ok(Trashed {
-                original: original.into(),
-                name,
-                identity: found.identity,
-            });
-        }
-        rename(&self.files, &name, &found.parent, &found.name).map_err(failed)?;
-        self.remove_record(&name)?;
-        Err(Problem::Changed)
-    }
-
     pub fn give_back(&self, item: &Trashed, parent: &OwnedFd, name: &OsStr) -> Result<(), Problem> {
-        if !identity_in(&self.files, &item.name)?.is_same_file(&item.identity) {
-            return Err(Problem::Changed);
-        }
-        rename(&self.files, &item.name, parent, name).map_err(failed)?;
+        move_checked(&self.files, &item.name, parent, name, item.identity)?;
         let _ = self.remove_record(&item.name);
         Ok(())
     }
@@ -160,23 +170,59 @@ impl Trash {
             name: item.name.clone(),
             identity,
         };
-        found.check_mounts()?;
-        let owner = fstat(&self.files).map_err(failed)?.st_uid;
         if identity.kind == FileType::Directory {
+            let owner = fstat(&self.files).map_err(failed)?.st_uid;
             check_removable(&self.files, &item.name, identity.device, owner)?;
         }
+        found.check_mounts(&item.path)?;
+        self.remove_checked(&item.name, identity)
+    }
+
+    fn remove_checked(&self, name: &OsStr, identity: Identity) -> Result<(), Problem> {
+        let mut nonce = [0; 16];
+        let read = getrandom(&mut nonce[..], GetRandomFlags::empty()).map_err(failed)?;
+        if read != nonce.len() {
+            return Err(failed(Errno::IO));
+        }
+        let staged = OsString::from(format!(".disktree-{:032x}", u128::from_ne_bytes(nonce)));
+        move_checked(&self.files, name, &self.files, &staged, identity)?;
+        let move_record = |from: &OsStr, to: &OsStr| {
+            renameat_with(
+                &self.records,
+                record_name(from),
+                &self.records,
+                record_name(to),
+                RenameFlags::NOREPLACE,
+            )
+        };
+        let has_record = match move_record(name, &staged) {
+            Ok(()) => true,
+            Err(Errno::NOENT) => false,
+            Err(error) => {
+                put_back(&self.files, &staged, &self.files, name)?;
+                return Err(failed(error));
+            }
+        };
         let mut removal = Removal {
             device: identity.device,
             has_removed: false,
         };
-        match removal.remove(&self.files, &item.name, &identity) {
-            Ok(()) => {
-                let _ = self.remove_record(&item.name);
-                Ok(())
+        if let Err(problem) = removal.remove(&self.files, &staged, &identity) {
+            let restored = put_back(&self.files, &staged, &self.files, name);
+            if restored.is_ok() && has_record {
+                let _ = move_record(&staged, name);
             }
-            Err(problem) if removal.has_removed => Err(Problem::PartlyRemoved(Box::new(problem))),
-            Err(problem) => Err(problem),
+            let problem = restored.err().unwrap_or(problem);
+            return Err(if removal.has_removed {
+                Problem::PartlyRemoved(Box::new(problem))
+            } else {
+                problem
+            });
         }
+        if has_record {
+            let _ = self.remove_record(&staged);
+        }
+        Ok(())
     }
 
     fn write_record(&self, name: &OsStr, record: &str) -> Result<(), Problem> {
@@ -217,8 +263,41 @@ fn is_denied(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::PermissionDenied
 }
 
-fn rename(from: &OwnedFd, name: &OsStr, to: &OwnedFd, new_name: &OsStr) -> Result<(), Errno> {
-    renameat_with(from, name, to, new_name, RenameFlags::NOREPLACE)
+fn move_checked(
+    from: &OwnedFd,
+    name: &OsStr,
+    to: &OwnedFd,
+    new_name: &OsStr,
+    expected: Identity,
+) -> Result<(), Problem> {
+    if identity_in(from, name)? != expected {
+        return Err(Problem::Changed);
+    }
+    renameat_with(from, name, to, new_name, RenameFlags::NOREPLACE).map_err(unreachable)?;
+    confirm_move(from, name, to, new_name, expected)
+}
+
+fn confirm_move(
+    from: &OwnedFd,
+    name: &OsStr,
+    to: &OwnedFd,
+    new_name: &OsStr,
+    expected: Identity,
+) -> Result<(), Problem> {
+    match identity_in(to, new_name) {
+        Ok(found) if found == expected => Ok(()),
+        result => {
+            put_back(to, new_name, from, name)?;
+            Err(result.err().unwrap_or(Problem::Changed))
+        }
+    }
+}
+
+fn put_back(from: &OwnedFd, name: &OsStr, to: &OwnedFd, original: &OsStr) -> Result<(), Problem> {
+    renameat_with(from, name, to, original, RenameFlags::NOREPLACE).map_err(|_| {
+        let parent = std::fs::read_link(format!("/proc/self/fd/{}", from.as_raw_fd()));
+        Problem::LeftAt(parent.unwrap_or_default().join(name))
+    })
 }
 
 fn check_removable(
@@ -272,6 +351,9 @@ impl Removal {
         }
         let kind = if identity.kind == FileType::Directory {
             self.remove_contents(folder, name, identity)?;
+            if !identity_in(folder, name)?.is_same_file(identity) {
+                return Err(Problem::Changed);
+            }
             AtFlags::REMOVEDIR
         } else {
             AtFlags::empty()
@@ -310,7 +392,7 @@ impl Removal {
 
 fn open_to_remove(folder: &OwnedFd, name: &OsStr, identity: &Identity) -> Result<OwnedFd, Problem> {
     let check = |opened: &OwnedFd| {
-        if identity_of(opened)?.is_same_file(identity) {
+        if identity_of(opened)? == *identity {
             Ok(())
         } else {
             Err(Problem::Changed)
@@ -371,4 +453,52 @@ fn record_of(original: &Path) -> String {
     }
     let now = ZonedDateTime::now().strftime("%Y-%m-%dT%H:%M:%S");
     format!("[Trash Info]\nPath={path}\nDeletionDate={now}\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, time::SystemTime};
+
+    use super::*;
+    use crate::cleanup::Home;
+
+    #[test]
+    fn a_folder_changed_during_the_final_walk_is_left_in_place() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = Home::at(folder.path().into());
+        let trash = Trash::create(&home.open().unwrap()).unwrap();
+        let path = home.folder.join("downloads");
+        fs::create_dir(&path).unwrap();
+        File::open(&path)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        let found = home.find(&path).unwrap();
+        fs::write(path.join("new"), "new work").unwrap();
+        found.check_mounts(&path).unwrap();
+        assert!(matches!(trash.take(&found, &path), Err(Problem::Changed)));
+        assert_eq!(fs::read_to_string(path.join("new")).unwrap(), "new work");
+        assert!(entries(&trash.files).unwrap().is_empty());
+        assert!(entries(&trash.records).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_swap_at_the_last_rename_is_reversed_without_deleting_the_replacement() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = Home::at(folder.path().into());
+        let trash = Trash::create(&home.open().unwrap()).unwrap();
+        let files = home.folder.join(TRASH).join(FILES);
+        let name = OsStr::new("report");
+        fs::write(files.join(name), "old").unwrap();
+        let identity = identity_in(&trash.files, name).unwrap();
+        fs::rename(files.join(name), files.join("saved")).unwrap();
+        fs::write(files.join(name), "replacement").unwrap();
+        let staged = OsStr::new("pending-removal");
+        fs::rename(files.join(name), files.join(staged)).unwrap();
+        let result = confirm_move(&trash.files, name, &trash.files, staged, identity);
+        assert!(matches!(result, Err(Problem::Changed)));
+        assert!(!files.join(staged).exists());
+        assert_eq!(fs::read_to_string(files.join(name)).unwrap(), "replacement");
+        assert_eq!(fs::read_to_string(files.join("saved")).unwrap(), "old");
+    }
 }
