@@ -17,6 +17,7 @@ self:
     environment.systemPackages = [
       self.packages.${pkgs.stdenv.hostPlatform.system}.default.tools
       pkgs.compsize
+      pkgs.desktop-file-utils
       pkgs.grim
     ];
     boot.supportedFilesystems = [ "btrfs" "vfat" ];
@@ -59,6 +60,17 @@ self:
         "head -c 3M /dev/urandom > /boot/kernel",
         "sync",
     )
+
+    with subtest("The launcher finds the app and its icon"):
+        entry = "/run/current-system/sw/share/applications/disktree.desktop"
+        machine.succeed(
+            f"desktop-file-validate {entry}",
+            f"grep -x Exec=disktree {entry}",
+            f"grep -x Icon=disktree {entry}",
+            f"grep -x StartupWMClass=disktree {entry}",
+            "test -s /run/current-system/sw/share/icons/hicolor/scalable/apps/disktree.svg",
+        )
+        machine.fail(f"grep MimeType {entry}")
 
     with subtest("Only wheel can start the scanner, and it takes no options"):
         machine.fail(f"su bob -c {scanner}")

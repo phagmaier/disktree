@@ -4,8 +4,8 @@ Spec: [SPEC.md](SPEC.md)
 
 ## Status
 
-- Next: DT-020.
-- Last done: DT-019. DT-018 reviewed `485debe`..`31b0cdb`; review M4 from the commit completing DT-018.
+- Next: DT-021.
+- Last done: DT-020. DT-018 reviewed `485debe`..`31b0cdb`; review M4 from the commit completing DT-018.
 - `fixtures/hermes-colors.toml` is a copy of the published theme. If Hermes changes its palette, update the copy and the built-in values together.
 - At the user's next cleanup, if they remove generations twice within five minutes, check that the second removal asks for the password again. Don't remove generations just to test this.
 - To try a real scan without installing the module, build with `cargo build --release --workspace --bins --examples` and pass `scanner/run-with-access.sh` to the `scan_report`, `zoom_frames` or `launch_time` example. These add to the saved scans in `~/.local/state/disktree` unless `XDG_STATE_HOME` points elsewhere. The module's own check is `nix build .#checks.x86_64-linux.module`.
@@ -14,14 +14,6 @@ Spec: [SPEC.md](SPEC.md)
 ## M4 — Replace the old app
 
 Goal: this is the only disktree on both machines. Spec: Packaging, Look and layout, Acceptance. Hermes is `~/Hermes`; read its `AGENTS.md` before editing it.
-
-### DT-020 — Icon and desktop entry
-
-Install `disktree.desktop` and a scalable icon from the package. Likely files: `flake.nix`, `assets`, `nix/test.nix`.
-
-- `desktop-file-validate` passes, the entry runs `disktree`, and its `StartupWMClass` matches `APP_ID`. It must not claim `inode/directory` or offer arguments the app doesn't take.
-- The icon is readable at 16, 32 and 128 px on the Graphite surface.
-- The module test finds both files in the system profile.
 
 ### DT-021 — Review M4 before installing it
 

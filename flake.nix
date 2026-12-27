@@ -10,6 +10,17 @@
       pkgs = nixpkgs.legacyPackages.${system};
       manifest = lib.importTOML ./Cargo.toml;
       runtimeLibraries = [ pkgs.libGL pkgs.libxkbcommon pkgs.wayland ];
+      desktopEntry = pkgs.makeDesktopItem {
+        name = "disktree";
+        desktopName = "disktree";
+        genericName = "Disk usage";
+        comment = "See what fills the disk and clean it up";
+        exec = "disktree";
+        icon = "disktree";
+        categories = [ "System" "Filesystem" ];
+        keywords = [ "disk" "space" "storage" "usage" "cleanup" "nix" ];
+        startupWMClass = "disktree";
+      };
     in {
       packages.${system}.default = pkgs.rustPlatform.buildRustPackage {
         pname = manifest.package.name;
@@ -29,7 +40,8 @@
           ];
         };
         cargoLock.lockFile = ./Cargo.lock;
-        nativeBuildInputs = [ pkgs.pkg-config ];
+        nativeBuildInputs = [ pkgs.copyDesktopItems pkgs.pkg-config ];
+        desktopItems = [ desktopEntry ];
         nativeCheckInputs = [ pkgs.btrfs-progs pkgs.util-linux ];
         buildInputs = [ pkgs.sqlite ];
         DISKTREE_WL_COPY = lib.getExe' pkgs.wl-clipboard "wl-copy";
@@ -37,6 +49,7 @@
         cargoBuildFlags = [ "--workspace" "--bins" "--examples" ];
         cargoTestFlags = [ "--workspace" ];
         postInstall = ''
+          install -Dm644 -t $out/share/icons/hicolor/scalable/apps assets/disktree.svg
           install -Dm755 -t $tools/bin target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release/examples/scan_report
         '';
         postFixup = ''
