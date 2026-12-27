@@ -61,7 +61,7 @@ impl Places {
         let selected = place
             .selection
             .as_ref()
-            .map(|path| tree.nearest(path))
+            .and_then(|path| tree.find(path))
             .filter(|&node| node != folder && tree.is_inside(node, folder));
         (folder, selected)
     }

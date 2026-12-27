@@ -35,7 +35,7 @@ Excluded: background services or timers, SSH and remote scanning, network shares
 
 ### Navigation and file discovery
 
-- **Tabs:** within a window, remember each tab's open folder and selection independently. Initially Largest opens home, Changed and Reclaim show the whole disk and Nix opens the store when available. Changed and Reclaim grey out unrelated blocks. Nix greys out packages the slider's choice keeps. Returning to a tab restores its place, even after a refresh, using the nearest surviving parent for a missing path. Explicit navigation to a result takes precedence over a remembered place.
+- **Tabs:** within a window, remember each tab's open folder and selection independently. Initially Largest opens home, Changed and Reclaim show the whole disk and Nix opens the store when available. Changed and Reclaim grey out unrelated blocks. Nix greys out packages the slider's choice keeps. Returning to a tab restores its place, even after a refresh, using the nearest surviving parent for a missing folder. A selected item that no longer exists leaves nothing selected, so that Space can't add its whole parent to the cleanup list. Explicit navigation to a result takes precedence over a remembered place.
 - **Legend:** choose a kind to dim other kinds without changing the map layout, totals, selection or cleanup list. Keep the active kind visible in the legend. This only narrows the current tab's highlights. Choose it again to clear it, or switch tabs to return to the new tab's normal highlighting.
 - **Largest** lists the 14 biggest files in the open folder. Choosing one selects its block, opening the folder it is in when that block is too small to notice. If it is still too small to draw, the details say so.
 - **Search:** Ctrl+F searches the whole displayed scan by file, folder or hash-free Nix package name. Match parts of names regardless of case. Show paths to distinguish duplicate names. Support arrows and Enter as well as clicking. Choosing a result reveals it in Largest, clearing any kind filter. Escape cancels without moving the map. Show no matches explicitly and never act on a stale result after a refresh.
@@ -150,5 +150,4 @@ Delegated to the agent:
 
 ## Open questions
 
-- When the selected item disappears, the selection moves to its nearest surviving parent. After trashing `tern/target`, Space or "Add to cleanup list" would therefore list all of `tern`. The review still names the full path. Should the selection clear instead?
 - When generations are removed twice within five minutes, does the second removal ask for the password again, as Cleanup requires? Check at the user's next cleanup; don't remove generations just to test it.

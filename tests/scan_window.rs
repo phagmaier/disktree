@@ -300,7 +300,7 @@ fn a_refresh_leaves_the_users_place_alone() {
 }
 
 #[test]
-fn a_refresh_keeps_the_selection_or_its_nearest_surviving_parent() {
+fn a_refresh_keeps_the_selection_while_its_item_exists() {
     let ctx = Context::default();
     let mut app = App::scanning(&ctx, |_, _| idle_scan());
     let finished = |folders: &[&str]| update(folders, Progress::Finished, None);
@@ -326,7 +326,7 @@ fn a_refresh_keeps_the_selection_or_its_nearest_surviving_parent() {
         ..finished(&[])
     });
     assert_eq!(app.open_folder(), "/");
-    assert_eq!(app.selected_item().as_deref(), Some("/var"));
+    assert_eq!(app.selected_item(), None);
 }
 
 #[test]

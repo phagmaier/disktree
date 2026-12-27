@@ -1127,3 +1127,37 @@ fn a_new_theme_shows_when_the_window_regains_focus() {
     session.settle();
     assert_eq!(session.outlines(RED).len(), 1);
 }
+
+#[test]
+fn removing_the_selected_item_clears_the_selection() {
+    let mut session = Session::with(WIDE, Motion::reduced());
+    let target = format!("{HOME}/Projects/tern/target");
+    session.app.zoom_to(HOME, 0.0);
+    session.settle();
+    session.app.reveal(&target);
+    session.settle();
+    assert_eq!(session.selected().as_deref(), Some(target.as_str()));
+    let folder = session.app.open_folder();
+
+    let (tree, _) = sample::tree().after(
+        &[disktree::tree::Move {
+            from: target,
+            name_in_trash: None,
+        }],
+        &[],
+        std::path::Path::new(HOME),
+    );
+    session.app.show_update(Update {
+        usage: sample::usage(&tree),
+        tree: Arc::new(tree),
+        saved_on: None,
+        progress: Progress::Finished,
+        comparison: Comparison::Missing,
+        nix: Nix::Absent,
+        notice: None,
+        limits: None,
+    });
+    session.settle();
+    assert_eq!(session.app.open_folder(), folder);
+    assert_eq!(session.selected(), None);
+}
