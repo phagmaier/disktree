@@ -1,6 +1,8 @@
 pub mod app;
 pub mod changes;
+pub mod cleanup;
 mod format;
+pub mod hold;
 mod kinds;
 pub mod layout;
 mod map;
