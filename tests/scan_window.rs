@@ -14,8 +14,14 @@ use disktree::{
 use eframe::egui::{CentralPanel, Context, Frame, RawInput, Rect, Shape, pos2};
 
 fn shown_text(app: &mut App, ctx: &Context) -> String {
+    let texts = shown_texts(app, ctx, 1440.0);
+    let texts: Vec<_> = texts.into_iter().map(|(text, _)| text).collect();
+    texts.join("\n")
+}
+
+fn shown_texts(app: &mut App, ctx: &Context, width: f32) -> Vec<(String, Rect)> {
     let input = || RawInput {
-        screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1440.0, 900.0))),
+        screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(width, 900.0))),
         ..Default::default()
     };
     let mut draw = || {
@@ -31,11 +37,13 @@ fn shown_text(app: &mut App, ctx: &Context) -> String {
         .shapes
         .iter()
         .filter_map(|clipped| match &clipped.shape {
-            Shape::Text(text) => Some(text.galley.text().to_owned()),
+            Shape::Text(text) => {
+                let rect = Rect::from_min_size(text.pos, text.galley.size());
+                Some((text.galley.text().to_owned(), rect))
+            }
             _ => None,
         })
-        .collect::<Vec<_>>()
-        .join("\n");
+        .collect();
     output.drop_without_applying_deltas();
     text
 }
@@ -194,4 +202,76 @@ fn a_refresh_leaves_the_users_place_alone() {
     app.show_update(update(&["srv", "var"], Progress::Finished, None));
     assert_eq!(app.open_folder(), "/var");
     assert!(shown_text(&mut app, &ctx).contains("Up to date"));
+}
+
+#[test]
+fn a_refresh_keeps_the_selection_or_its_nearest_surviving_parent() {
+    let ctx = Context::default();
+    let mut app = App::scanning(&ctx, |_| idle_scan());
+    let finished = |folders: &[&str]| update(folders, Progress::Finished, None);
+    app.show_update(finished(&["srv", "var"]));
+    shown_text(&mut app, &ctx);
+    app.reveal("/var/file");
+    assert_eq!(app.open_folder(), "/");
+    app.show_update(finished(&["etc", "srv", "var"]));
+    assert_eq!(app.selected_item().as_deref(), Some("/var/file"));
+
+    let halfway = Progress::Scanning { share: Some(0.5) };
+    app.show_update(update(&["srv"], halfway, None));
+    assert_eq!(app.selected_item(), None);
+    app.show_update(finished(&["srv", "var"]));
+    assert_eq!(app.selected_item().as_deref(), Some("/var/file"));
+
+    let mut items = Items::default();
+    let folder = items.add(ROOT_ITEM, "var", 0);
+    items.add(folder, "other file", 20_000_000_000);
+    items.add(ROOT_ITEM, "srv", 1_000_000_000);
+    app.show_update(Update {
+        tree: Arc::new(Tree::new(&items, &[])),
+        ..finished(&[])
+    });
+    assert_eq!(app.open_folder(), "/");
+    assert_eq!(app.selected_item().as_deref(), Some("/var"));
+}
+
+#[test]
+fn header_text_never_overlaps_or_leaves_the_window() {
+    let ctx = Context::default();
+    let mut app = App::scanning(&ctx, |_| idle_scan());
+    app.show_update(Update {
+        saved_on: Some("2020-12-19T12:00:00Z".parse().unwrap()),
+        ..update(&["srv"], Progress::Scanning { share: Some(0.4) }, None)
+    });
+    for width in (360..1500).step_by(35) {
+        let width = width as f32;
+        let texts = shown_texts(&mut app, &ctx, width);
+        let end = texts
+            .iter()
+            .position(|(text, _)| text == "Whole disk")
+            .unwrap();
+        let header = &texts[..end];
+        assert!(header.len() > 8);
+        for (index, (text, rect)) in header.iter().enumerate() {
+            assert!(rect.right() <= width, "{text} leaves a width of {width}");
+            for (other, other_rect) in &header[index + 1..] {
+                let shared = rect.shrink(1.5).intersect(other_rect.shrink(1.5));
+                assert!(!shared.is_positive(), "{text} and {other} in {width}");
+            }
+        }
+    }
+}
+
+#[test]
+fn selecting_during_the_first_scan_keeps_the_view_there() {
+    let ctx = Context::default();
+    let mut app = App::scanning(&ctx, |_| idle_scan());
+    let scanning = |folders: &[&str]| update(folders, Progress::Scanning { share: None }, None);
+    app.show_update(scanning(&["srv", "var"]));
+    shown_text(&mut app, &ctx);
+    app.reveal("/var/file");
+    let home = disktree::scan::home();
+    let home = home.to_str().unwrap().trim_start_matches('/');
+    app.show_update(scanning(&["srv", "var", home]));
+    assert_eq!(app.open_folder(), "/");
+    assert_eq!(app.selected_item().as_deref(), Some("/var/file"));
 }

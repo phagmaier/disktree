@@ -1,28 +1,39 @@
-use disktree::app::App;
+use disktree::{app::App, motion::Motion, sample};
 use eframe::egui::{
-    CentralPanel, Context, Event, Frame, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2,
-    vec2,
+    CentralPanel, Color32, Context, Event, Frame, Key, Modifiers, PointerButton, Pos2, RawInput,
+    Rect, Shape, epaint::ClippedShape, pos2,
 };
 
 const HOME: &str = "/home/phagmaier";
 const PROJECTS_HEADER: Pos2 = pos2(850.0, 189.0);
 const HADES_FILE: Pos2 = pos2(200.0, 400.0);
 const WHOLE_DISK: Pos2 = pos2(60.0, 153.0);
+const WIDE: [f32; 2] = [1440.0, 900.0];
+const INK: Color32 = Color32::from_rgb(0xe8, 0xe6, 0xe1);
+const RED: Color32 = Color32::from_rgb(0xff, 0x4a, 0x3d);
 
 struct Session {
     ctx: Context,
     app: App,
     time: f64,
+    size: [f32; 2],
+    shapes: Vec<ClippedShape>,
 }
 
 impl Session {
     fn open() -> Self {
+        Self::with(WIDE, Motion::default())
+    }
+
+    fn with(size: [f32; 2], motion: Motion) -> Self {
         let ctx = Context::default();
-        let app = App::sample(&ctx);
+        let app = App::sample(&ctx).with_motion(motion);
         let mut session = Self {
             ctx,
             app,
             time: 0.0,
+            size,
+            shapes: Vec::new(),
         };
         session.send(vec![]);
         session.send(vec![]);
@@ -32,18 +43,24 @@ impl Session {
     fn send(&mut self, events: Vec<Event>) {
         self.time += 0.05;
         let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size.into())),
             time: Some(self.time),
             events,
             ..Default::default()
         };
         let app = &mut self.app;
-        let output = self.ctx.run_ui(input, |ui| {
+        let mut output = self.ctx.run_ui(input, |ui| {
             CentralPanel::default()
                 .frame(Frame::NONE)
                 .show(ui, |ui| app.draw(ui));
         });
+        self.shapes = std::mem::take(&mut output.shapes);
         output.drop_without_applying_deltas();
+    }
+
+    fn settle(&mut self) {
+        self.time += 1.0;
+        self.send(vec![]);
     }
 
     fn click(&mut self, pos: Pos2) -> String {
@@ -67,7 +84,45 @@ impl Session {
             repeat: false,
             modifiers: Modifiers::NONE,
         }]);
+        self.send(vec![]);
         self.app.open_folder()
+    }
+
+    fn selected(&self) -> Option<String> {
+        self.app.selected_item()
+    }
+
+    fn outlines(&self, color: Color32) -> Vec<Rect> {
+        self.shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Rect(rect) if rect.stroke.color == color && rect.stroke.width >= 2.0 => {
+                    Some(rect.rect.intersect(clipped.clip_rect))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn texts(&self) -> Vec<(String, Rect)> {
+        self.shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Text(text) => {
+                    let rect = Rect::from_min_size(text.pos, text.galley.size());
+                    Some((text.galley.text().to_owned(), rect))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn position_of(&self, wanted: &str) -> Rect {
+        let texts = self.texts();
+        let found = texts.iter().rev().find(|(text, _)| text == wanted);
+        found
+            .unwrap_or_else(|| panic!("{wanted} isn't shown: {texts:?}"))
+            .1
     }
 }
 
@@ -82,9 +137,13 @@ fn clicking_a_folder_opens_it_and_escape_or_backspace_goes_up() {
 }
 
 #[test]
-fn clicking_a_file_stays_in_the_open_folder() {
+fn clicking_a_file_selects_it_in_the_open_folder() {
     let mut session = Session::open();
     assert_eq!(session.click(HADES_FILE), HOME);
+    let hades = "/home/phagmaier/.local/share/Steam/Hades II";
+    assert_eq!(session.selected().as_deref(), Some(hades));
+    session.settle();
+    session.position_of("11.8 GB on disk, listed as 12.1 GB");
 }
 
 #[test]
@@ -92,4 +151,225 @@ fn the_path_bar_opens_a_parent_folder() {
     let mut session = Session::open();
     session.click(PROJECTS_HEADER);
     assert_eq!(session.click(WHOLE_DISK), "/");
+}
+
+#[test]
+fn arrows_enter_and_backspace_browse_without_a_pointer() {
+    let mut session = Session::open();
+    let first = "/home/phagmaier/.local/share";
+    assert_eq!(session.selected(), None);
+    session.press(Key::ArrowRight);
+    assert_eq!(session.selected().as_deref(), Some(first));
+    session.press(Key::ArrowDown);
+    assert_eq!(
+        session.selected().as_deref(),
+        Some("/home/phagmaier/Videos")
+    );
+    session.press(Key::ArrowLeft);
+    session.press(Key::ArrowUp);
+    let last = session.selected().unwrap();
+    assert_ne!(last, first);
+    session.press(Key::ArrowRight);
+    assert_eq!(session.selected().as_deref(), Some(first));
+
+    assert_eq!(session.press(Key::Enter), first);
+    assert_eq!(session.selected(), None);
+    session.press(Key::ArrowRight);
+    assert_eq!(session.press(Key::Enter), format!("{first}/Steam"));
+    assert_eq!(session.press(Key::Backspace), first);
+    assert_eq!(session.selected().unwrap(), format!("{first}/Steam"));
+    session.press(Key::Space);
+    assert_eq!(session.app.open_folder(), first);
+}
+
+#[test]
+fn every_tab_stop_shows_where_the_focus_is() {
+    let mut session = Session::open();
+    session.settle();
+    assert!(session.outlines(INK).is_empty());
+    let mut stops = Vec::new();
+    for _ in 0..40 {
+        session.press(Key::Tab);
+        let focused = session.ctx.memory(|memory| memory.focused());
+        let Some(focused) = focused else { break };
+        if stops.contains(&focused) {
+            break;
+        }
+        session.settle();
+        let visible = session
+            .outlines(INK)
+            .into_iter()
+            .filter(|rect| rect.width() > 4.0 && rect.height() > 4.0);
+        assert!(visible.count() > 0, "stop {} is invisible", stops.len());
+        stops.push(focused);
+    }
+    let path_map_and_rows = 2 + 1 + 14;
+    assert_eq!(stops.len(), path_map_and_rows);
+}
+
+#[test]
+fn the_map_keeps_its_keys_while_it_has_the_focus() {
+    let mut session = Session::open();
+    for _ in 0..3 {
+        session.press(Key::Tab);
+    }
+    let map = session.ctx.memory(|memory| memory.focused());
+    session.press(Key::ArrowRight);
+    session.press(Key::ArrowRight);
+    assert_eq!(
+        session.selected().as_deref(),
+        Some("/home/phagmaier/Videos")
+    );
+    assert_eq!(session.press(Key::Enter), "/home/phagmaier/Videos");
+    assert_eq!(session.press(Key::Escape), HOME);
+    assert_eq!(session.ctx.memory(|memory| memory.focused()), map);
+}
+
+#[test]
+fn choosing_a_listed_item_reveals_it_on_the_map() {
+    let tree = sample::tree();
+    let largest = tree.largest_items(tree.root(), 14);
+    for (row, &item) in largest.iter().enumerate() {
+        let mut session = Session::open();
+        session.press(Key::Backspace);
+        for _ in 0..3 + row {
+            session.press(Key::Tab);
+        }
+        session.press(Key::Enter);
+        session.settle();
+        let selected = session.selected().unwrap();
+        assert_eq!(selected, tree.path(item));
+        let folder = session.app.open_folder();
+        assert!(selected.starts_with(&folder), "{selected} in {folder}");
+        let [outline] = session.outlines(RED)[..] else {
+            panic!("{selected} isn't outlined");
+        };
+        assert!(outline.width() >= 12.0 && outline.height() >= 12.0);
+        assert!(outline.right() < WIDE[0] - 372.0, "{selected}: {outline:?}");
+    }
+}
+
+#[test]
+fn hovering_a_listed_item_outlines_it_and_hovering_a_block_describes_it() {
+    let mut session = Session::open();
+    session.settle();
+    let row = session.position_of("Hollow Knight Silksong");
+    session.send(vec![Event::PointerMoved(row.center())]);
+    session.send(vec![]);
+    let outlines = session.outlines(INK);
+    assert_eq!(outlines.len(), 1);
+    assert!(outlines[0].right() < WIDE[0] - 372.0);
+
+    session.send(vec![Event::PointerMoved(HADES_FILE)]);
+    session.send(vec![]);
+    let texts = session.texts();
+    assert!(
+        texts
+            .iter()
+            .any(|(text, _)| text.starts_with("11.8 GB, ") && text.ends_with("% of this view")),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn reduced_motion_opens_folders_at_once() {
+    let mut session = Session::open();
+    session.click(PROJECTS_HEADER);
+    assert!(session.app.is_moving(session.time));
+    let mut session = Session::with(WIDE, Motion::reduced());
+    assert_eq!(session.click(PROJECTS_HEADER), "/home/phagmaier/Projects");
+    assert!(!session.app.is_moving(session.time));
+}
+
+#[test]
+fn a_long_path_stays_inside_a_narrow_window() {
+    let folder = "/home/phagmaier/.local/share/Steam";
+    for width in [260.0, 330.0, 420.0, 990.0] {
+        let mut session = Session::with([width, 900.0], Motion::reduced());
+        session.app.zoom_to(folder, 0.0);
+        session.settle();
+        let whole = session.position_of("Whole disk");
+        let path: Vec<_> = session
+            .texts()
+            .into_iter()
+            .filter(|(_, rect)| (rect.center().y - whole.center().y).abs() < 3.0)
+            .collect();
+        let (last, rect) = path.last().unwrap();
+        assert!(rect.right() <= width - 12.0, "{path:?} in {width}");
+        assert!("Steam".starts_with(last.trim_end_matches('…')), "{path:?}");
+        if let Some((_, hidden)) = path[..path.len() - 1].iter().find(|(text, _)| text == "…") {
+            let position = hidden.center();
+            let is_parent_shown = path.iter().any(|(text, _)| text == ".local/share");
+            let deepest_hidden = if is_parent_shown {
+                HOME
+            } else {
+                "/home/phagmaier/.local/share"
+            };
+            assert_eq!(session.click(position), deepest_hidden);
+        } else {
+            assert!(width >= 420.0, "{path:?} in {width}");
+        }
+    }
+}
+
+#[test]
+fn a_row_reached_by_tab_scrolls_into_view() {
+    let mut session = Session::with([1440.0, 700.0], Motion::reduced());
+    for _ in 0..3 + 14 {
+        session.press(Key::Tab);
+    }
+    session.settle();
+    session.settle();
+    let list_width = 371.0;
+    let outlines = session.outlines(INK);
+    let is_whole_row = |rect: &Rect| rect.width() == list_width && rect.height() > 60.0;
+    assert!(outlines.iter().any(is_whole_row), "{outlines:?}");
+}
+
+#[test]
+fn clicking_a_listed_item_selects_it() {
+    let mut session = Session::open();
+    session.settle();
+    let row = session.position_of("Hollow Knight Silksong");
+    session.click(row.center());
+    let selected = session.selected().unwrap();
+    assert_eq!(
+        selected,
+        "/home/phagmaier/.local/share/Steam/Hollow Knight Silksong"
+    );
+}
+
+#[test]
+fn the_outline_follows_the_pointer_over_a_focused_row() {
+    let mut session = Session::open();
+    for _ in 0..3 + 5 {
+        session.press(Key::Tab);
+    }
+    session.send(vec![Event::PointerMoved(HADES_FILE)]);
+    session.settle();
+    let outlines = session.outlines(INK);
+    assert!(outlines.iter().any(|rect| rect.contains(HADES_FILE)));
+}
+
+#[test]
+fn a_focused_row_stays_in_view_when_choosing_it_opens_another_folder() {
+    let tree = sample::tree();
+    let mut moved = 0;
+    for row in 0..14 {
+        let mut session = Session::with([420.0, 620.0], Motion::reduced());
+        session.press(Key::Backspace);
+        for _ in 0..3 + row {
+            session.press(Key::Tab);
+        }
+        let before = session.app.open_folder();
+        moved += usize::from(session.press(Key::Enter) != before);
+        session.settle();
+        session.settle();
+        let item = tree.largest_items(tree.root(), 14)[row];
+        assert_eq!(session.selected().unwrap(), tree.path(item));
+        let is_row = |rect: &Rect| rect.width() == 420.0 && rect.height() > 20.0;
+        let outlines = session.outlines(INK);
+        assert!(outlines.iter().any(is_row), "row {row}: {outlines:?}");
+    }
+    assert!(moved > 0);
 }

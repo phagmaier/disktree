@@ -70,6 +70,20 @@ fn compressed_inline_sparse_and_nested_items_match_compsize() {
 }
 
 #[test]
+fn listed_sizes_are_the_lengths_files_were_written_with() {
+    let (tree, _) = scanned();
+    let listed = |path: &str| tree.node(tree.find(path).unwrap()).listed;
+    assert_eq!(listed("/plain"), 1 << 20);
+    assert_eq!(listed("/packed/text"), 3 << 20);
+    assert_eq!(listed("/small/inline"), 4);
+    assert_eq!(listed("/small"), (40 << 20) + (2 << 20) + 4);
+    assert_eq!(listed("/linked"), 300 << 10);
+    assert_eq!(listed("/shared"), 2 * (700 << 10));
+    assert_eq!(listed("/nested"), 150 << 10);
+    assert_eq!(listed("/store"), 200 << 10);
+}
+
+#[test]
 fn hard_links_count_once() {
     let (tree, expected) = scanned();
     assert_eq!(size(&tree, "/linked"), expected.sizes["linked"]);
@@ -130,6 +144,11 @@ fn boot_files_appear_in_their_folder() {
         bytes: 9000,
     }
     .encode(&mut records);
+    Record::Length {
+        inode: 258,
+        bytes: 8700,
+    }
+    .encode(&mut records);
     let place = Place {
         subvolume: TOP_LEVEL,
         folder: 256,
@@ -137,7 +156,8 @@ fn boot_files_appear_in_their_folder() {
     };
     let (plan, leaves) = received(&image, Some(BootFiles { place, records }));
     let tree = tree(&assemble(&plan, &leaves));
-    assert_eq!(size(&tree, "/boot/loader/kernel"), 9000);
+    let kernel = tree.node(tree.find("/boot/loader/kernel").unwrap());
+    assert_eq!((kernel.bytes, kernel.listed), (9000, 8700));
 }
 
 #[test]

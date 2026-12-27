@@ -14,7 +14,7 @@ use crate::tree::Tree;
 const SAVED: &str = "latest.scan";
 const UNFINISHED: &str = "latest.scan.new";
 const MARK: &[u8; 8] = b"disktree";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 pub struct Store {
     folder: PathBuf,

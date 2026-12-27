@@ -2,7 +2,10 @@ use std::collections::HashMap;
 
 use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
 
-use crate::tree::{NodeId, Tree};
+use crate::{
+    format,
+    tree::{NodeId, Tree},
+};
 
 const MAX_DEPTH: usize = 4;
 const HEADER_HEIGHT: f64 = 24.0;
@@ -18,6 +21,24 @@ pub struct Cell {
     pub depth: usize,
     pub open: bool,
     pub rect: Rect,
+    pub undrawn: Undrawn,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Undrawn {
+    pub count: usize,
+    pub bytes: u64,
+}
+
+impl Undrawn {
+    pub fn describe(self) -> Option<String> {
+        let amount = format::size(self.bytes);
+        match self.count {
+            0 => None,
+            1 => Some(format!("1 item too small to draw, {amount}")),
+            count => Some(format!("{count} items too small to draw, {amount}")),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -55,22 +76,31 @@ impl Layout {
         let is_focus = depth == 0;
         let has_room = area.width > MIN_OPEN_WIDTH && area.height > MIN_OPEN_HEIGHT;
         let open = node.has_children() && depth < MAX_DEPTH && (is_focus || has_room);
-        self.index.insert(id, self.cells.len());
+        let position = self.cells.len();
+        self.index.insert(id, position);
         self.cells.push(Cell {
             node: id,
             depth,
             open,
             rect: area.rect(),
+            undrawn: Undrawn::default(),
         });
         if !open {
             return;
         }
         let inner = if is_focus { area } else { area.below_header() };
+        let mut undrawn = Undrawn {
+            count: node.children().len(),
+            bytes: node.bytes,
+        };
         for (child, child_area) in squarify(tree, id, inner) {
             if child_area.width > MIN_DRAWN_SIDE && child_area.height > MIN_DRAWN_SIDE {
+                undrawn.count -= 1;
+                undrawn.bytes = undrawn.bytes.saturating_sub(tree.node(child).bytes);
                 self.place(tree, child, child_area.shrink(GAP), depth + 1);
             }
         }
+        self.cells[position].undrawn = undrawn;
     }
 }
 
@@ -181,4 +211,25 @@ fn worst_ratio(largest: f64, smallest: f64, sum: f64, side: f64) -> f64 {
     let side_squared = side * side;
     let sum_squared = sum * sum;
     (side_squared * largest / sum_squared).max(sum_squared / (side_squared * smallest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::{Items, ROOT_ITEM};
+
+    #[test]
+    fn what_is_too_small_to_draw_is_counted_in_its_folder() {
+        let mut items = Items::default();
+        items.add(ROOT_ITEM, "large", 1_000_000_000);
+        for file in 0..300 {
+            items.add(ROOT_ITEM, &format!("small {file}"), 7);
+        }
+        let tree = Tree::new(&items, &[]);
+        let layout = Layout::new(&tree, tree.root(), vec2(800.0, 600.0));
+        let undrawn = layout.get(tree.root()).unwrap().undrawn;
+        assert_eq!((undrawn.count, undrawn.bytes), (300, 2100));
+        let large = layout.get(tree.find("/large").unwrap()).unwrap();
+        assert_eq!(large.undrawn.describe(), None);
+    }
 }

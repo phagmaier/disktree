@@ -1,6 +1,6 @@
 mod packed;
 
-use std::{cmp::Reverse, ops::Range};
+use std::{cmp::Reverse, collections::BinaryHeap, ops::Range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -24,6 +24,7 @@ struct Item {
     name_start: u32,
     name_length: u32,
     bytes: u64,
+    listed: u64,
     kind: Option<Kind>,
     reclaimable: bool,
 }
@@ -54,14 +55,21 @@ impl Items {
             name_start,
             name_length: name.len() as u32,
             bytes,
+            listed: bytes,
             kind: None,
             reclaimable: false,
         });
         self.list.len() as u32 - 1
     }
 
-    pub fn take_bytes(&mut self, item: u32) -> u64 {
-        std::mem::take(&mut self.list[item as usize].bytes)
+    pub fn set_listed(&mut self, item: u32, listed: u64) {
+        self.list[item as usize].listed = listed;
+    }
+
+    pub fn take_sizes(&mut self, item: u32) -> u64 {
+        let item = &mut self.list[item as usize];
+        item.listed = 0;
+        std::mem::take(&mut item.bytes)
     }
 
     pub fn describe(&mut self, item: u32, kind: Kind, reclaimable: bool) {
@@ -71,7 +79,7 @@ impl Items {
     }
 
     pub fn placed_bytes(&self) -> u64 {
-        sizes(&self.list, &Children::new(&self.list))[ROOT_ITEM as usize]
+        sizes(&self.list, &Children::new(&self.list))[ROOT_ITEM as usize].bytes
     }
 
     fn name(&self, item: u32) -> &str {
@@ -119,6 +127,7 @@ pub struct Node {
     child_count: u32,
     pub parent: Option<NodeId>,
     pub bytes: u64,
+    pub listed: u64,
     pub kind: Kind,
     pub reclaimable: bool,
 }
@@ -149,7 +158,8 @@ impl Tree {
                 first_child: 0,
                 child_count: 0,
                 parent: None,
-                bytes: sizes[ROOT_ITEM as usize],
+                bytes: sizes[ROOT_ITEM as usize].bytes,
+                listed: sizes[ROOT_ITEM as usize].listed,
                 kind: Kind::System,
                 reclaimable: false,
             }],
@@ -159,7 +169,7 @@ impl Tree {
         let mut position = 0;
         while position < tree.nodes.len() {
             let mut visible = visible(&children, &sizes, sources[position]);
-            visible.sort_by_key(|&item| Reverse(sizes[item as usize]));
+            visible.sort_by_key(|&item| Reverse(sizes[item as usize].bytes));
             tree.nodes[position].first_child = tree.nodes.len() as u32;
             tree.nodes[position].child_count = visible.len() as u32;
             for first in visible {
@@ -177,7 +187,8 @@ impl Tree {
                     first_child: 0,
                     child_count: 0,
                     parent: Some(NodeId(position as u32)),
-                    bytes: sizes[last as usize],
+                    bytes: sizes[last as usize].bytes,
+                    listed: sizes[last as usize].listed,
                     kind: Kind::System,
                     reclaimable: item.reclaimable,
                 });
@@ -228,6 +239,14 @@ impl Tree {
         &self.names[name.start as usize..name.end as usize]
     }
 
+    pub fn title(&self, id: NodeId) -> &str {
+        if id == self.root() {
+            "Whole disk"
+        } else {
+            self.name(id)
+        }
+    }
+
     pub fn path(&self, id: NodeId) -> String {
         if id == self.root() {
             return "/".to_owned();
@@ -274,6 +293,37 @@ impl Tree {
         chain
     }
 
+    pub fn is_inside(&self, id: NodeId, folder: NodeId) -> bool {
+        self.ancestry(id).contains(&folder)
+    }
+
+    pub fn largest_items(&self, folder: NodeId, count: usize) -> Vec<NodeId> {
+        let mut waiting = BinaryHeap::new();
+        let wait = |waiting: &mut BinaryHeap<_>, siblings: Range<u32>| {
+            if !siblings.is_empty() {
+                let bytes = self.node(NodeId(siblings.start)).bytes;
+                waiting.push((bytes, Reverse(siblings.start), siblings.end));
+            }
+        };
+        wait(&mut waiting, folder.0..folder.0 + 1);
+        let mut largest = Vec::with_capacity(count);
+        while largest.len() < count
+            && let Some((_, Reverse(index), end)) = waiting.pop()
+        {
+            wait(&mut waiting, index + 1..end);
+            let node = self.node(NodeId(index));
+            if node.has_children() {
+                wait(
+                    &mut waiting,
+                    node.first_child..node.first_child + node.child_count,
+                );
+            } else {
+                largest.push(NodeId(index));
+            }
+        }
+        largest
+    }
+
     pub fn items(&self) -> impl Iterator<Item = &Node> {
         self.nodes.iter().filter(|node| !node.has_children())
     }
@@ -285,35 +335,49 @@ fn starts_with_step(longer: &str, shorter: &str) -> bool {
         .is_some_and(|after| after.is_empty() || after.starts_with('/'))
 }
 
-fn sizes(items: &[Item], children: &Children) -> Vec<u64> {
+#[derive(Clone, Copy, Default)]
+struct Sizes {
+    bytes: u64,
+    listed: u64,
+}
+
+impl Sizes {
+    fn add(&mut self, bytes: u64, listed: u64) {
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.listed = self.listed.saturating_add(listed);
+    }
+}
+
+fn sizes(items: &[Item], children: &Children) -> Vec<Sizes> {
     let mut reached = vec![ROOT_ITEM];
     let mut position = 0;
     while position < reached.len() {
         reached.extend(children.of(reached[position]));
         position += 1;
     }
-    let mut sizes = vec![0u64; items.len()];
+    let mut sizes = vec![Sizes::default(); items.len()];
     for &item in reached.iter().rev() {
         let index = item as usize;
-        sizes[index] = sizes[index].saturating_add(items[index].bytes);
+        sizes[index].add(items[index].bytes, items[index].listed);
         if item != ROOT_ITEM {
             let parent = items[index].parent as usize;
-            sizes[parent] = sizes[parent].saturating_add(sizes[index]);
+            let Sizes { bytes, listed } = sizes[index];
+            sizes[parent].add(bytes, listed);
         }
     }
     sizes
 }
 
-fn visible(children: &Children, sizes: &[u64], item: u32) -> Vec<u32> {
-    let has_size = |&&child: &&u32| sizes[child as usize] > 0;
+fn visible(children: &Children, sizes: &[Sizes], item: u32) -> Vec<u32> {
+    let has_size = |&&child: &&u32| sizes[child as usize].bytes > 0;
     children.of(item).iter().filter(has_size).copied().collect()
 }
 
-fn single_folder_inside(children: &Children, sizes: &[u64], item: u32) -> Option<u32> {
+fn single_folder_inside(children: &Children, sizes: &[Sizes], item: u32) -> Option<u32> {
     let mut visible = children
         .of(item)
         .iter()
-        .filter(|&&child| sizes[child as usize] > 0);
+        .filter(|&&child| sizes[child as usize].bytes > 0);
     let only = *visible.next()?;
     let is_folder = !children.of(only).is_empty();
     (visible.next().is_none() && is_folder).then_some(only)
@@ -347,6 +411,46 @@ mod tests {
         assert_eq!(tree.node(chain).kind, Kind::Apps);
         assert_eq!(tree.node(tree.root()).kind, Kind::Mixed);
         assert_eq!(tree.find("/home/user/empty"), None);
+    }
+
+    #[test]
+    fn a_chain_lists_only_what_is_inside_the_folder_it_names() {
+        let mut items = Items::default();
+        let outer = items.add(ROOT_ITEM, "outer", 0);
+        let inner = items.add(outer, "inner", 0);
+        items.add(inner, "original", 70);
+        let copy = items.add(outer, "copy sharing its data", 0);
+        items.set_listed(copy, 70);
+        let tree = Tree::new(&items, &[]);
+        let chain = tree.node(tree.find("/outer/inner").unwrap());
+        assert_eq!((chain.bytes, chain.listed), (70, 70));
+        assert_eq!(tree.node(tree.root()).listed, 140);
+    }
+
+    #[test]
+    fn the_largest_items_are_found_at_any_depth_in_order() {
+        let mut items = Items::default();
+        let mut sizes = Vec::new();
+        for folder in 0..12u64 {
+            let mut parent = ROOT_ITEM;
+            for depth in 0..=folder % 4 {
+                parent = items.add(parent, &format!("folder {folder} {depth}"), 0);
+                for file in 0..5 {
+                    let bytes = 1 + (folder * 7919 + depth * 104_729 + file * 1_299_709) % 5003;
+                    items.add(parent, &format!("file {file}"), bytes);
+                    sizes.push(bytes);
+                }
+            }
+        }
+        sizes.sort_by_key(|&bytes| Reverse(bytes));
+        let tree = Tree::new(&items, &[]);
+        let largest = |count| -> Vec<_> {
+            let found = tree.largest_items(tree.root(), count);
+            assert!(found.iter().all(|&id| !tree.node(id).has_children()));
+            found.iter().map(|&id| tree.node(id).bytes).collect()
+        };
+        assert_eq!(largest(14), sizes[..14]);
+        assert_eq!(largest(sizes.len() + 1), sizes);
     }
 
     #[test]

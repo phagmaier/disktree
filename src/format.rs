@@ -17,6 +17,15 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
+pub fn share(share: f64) -> String {
+    let percent = share * 100.0;
+    if percent < 10.0 {
+        format!("{percent:.1}%")
+    } else {
+        format!("{percent:.0}%")
+    }
+}
+
 pub fn whole_gigabytes(bytes: u64) -> String {
     format!("{:.0} GB", bytes as f64 / GIGABYTE)
 }

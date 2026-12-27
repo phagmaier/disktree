@@ -1,15 +1,16 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, CentralPanel, Color32, Context, Id, Key, Painter, Rect, Role, Sense, Stroke, StrokeKind,
-    Ui, WidgetInfo, pos2, vec2,
+    self, CentralPanel, Color32, Context, Event, Painter, Rect, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use jiff::{ZonedDateTime, tz::TimeZone};
 
 use crate::{
     format,
-    map::Map,
-    sample,
+    map::{Map, Request},
+    motion::Motion,
+    panel::{Panel, View},
+    path_bar, sample,
     scan::{self, Limits, Progress, Scan, Update, Usage},
     stripes::Stripes,
     text::{self, TextStyle},
@@ -21,14 +22,15 @@ const SAMPLE_HOME: &str = "/home/phagmaier";
 const SIDE: f32 = 24.0;
 const LINE_HEIGHT: f32 = 19.6;
 const TOP_ROW: Rect = Rect::from_min_max(pos2(0.0, 18.0), pos2(0.0, 61.7));
-const CAPACITY_TOP: f32 = 73.7;
+const TOP_ROW_GAP: f32 = 12.0;
+const BUTTON_HEIGHT: f32 = 39.6;
+const HEADER_GAP: f32 = 28.0;
 const CAPACITY_HEIGHT: f32 = 12.0;
-const LEGEND_TOP: f32 = 97.7;
+const LEGEND_GAP: f32 = 12.0;
 const LEGEND_LINE: f32 = 18.2;
 const LEGEND_ROW_GAP: f32 = 6.0;
 const NOTICE_GAP: f32 = 10.0;
 const HEADER_BOTTOM_PADDING: f32 = 14.0;
-const PATH_BAR_HEIGHT: f32 = 44.0;
 const MAP_MARGIN: f32 = 12.0;
 const PANEL_WIDTH: f32 = 372.0;
 const NARROW_WINDOW: f32 = 1000.0;
@@ -41,8 +43,6 @@ const BODY_STRONG: TextStyle = TextStyle::new(14.0, 600.0);
 const BUTTON: TextStyle = TextStyle::new(14.0, 700.0);
 const LEGEND_LABEL: TextStyle = TextStyle::new(13.0, 400.0);
 const LEGEND_AMOUNT: TextStyle = TextStyle::new(13.0, 600.0);
-const PATH_PARENT: TextStyle = TextStyle::new(14.0, 500.0);
-const PATH_CURRENT: TextStyle = TextStyle::new(14.0, 700.0);
 
 type Notify = Box<dyn Fn() + Send + Sync>;
 
@@ -68,7 +68,10 @@ pub struct App {
     scan: Option<Scan>,
     waiting: Option<Update>,
     place: String,
+    selection: Option<String>,
     map: Map,
+    panel: Panel,
+    motion: Motion,
     stripes: Stripes,
     totals: Vec<KindTotal>,
     reclaimable: u64,
@@ -123,11 +126,19 @@ impl App {
             scan,
             waiting: None,
             place,
+            selection: None,
+            panel: Panel::default(),
+            motion: Motion::default(),
             totals: Vec::new(),
             reclaimable: 0,
         };
         app.count_kinds();
+        app.panel.list(&app.tree, app.map.focus());
         app
+    }
+
+    pub fn with_motion(self, motion: Motion) -> Self {
+        Self { motion, ..self }
     }
 
     fn count_kinds(&mut self) {
@@ -174,17 +185,56 @@ impl App {
         }
         self.tree = update.tree;
         let focus = self.tree.nearest(&self.place);
+        let selected = self
+            .selection
+            .as_ref()
+            .map(|path| self.tree.nearest(path))
+            .filter(|&node| node != focus && self.tree.is_inside(node, focus));
         if update.progress == Progress::Finished {
             self.place = self.tree.path(focus);
+            self.selection = selected.map(|node| self.tree.path(node));
         }
         self.status = Status::Scan(update.progress);
-        self.map.replace(&self.tree, focus);
+        self.map.replace(&self.tree, focus, selected);
+        self.panel.list(&self.tree, focus);
         self.count_kinds();
     }
 
     fn open(&mut self, node: NodeId, now: f64) {
         self.place = self.tree.path(node);
-        self.map.zoom(&self.tree, node, now);
+        self.selection = None;
+        let is_animated = !self.motion.is_reduced();
+        self.map.zoom(&self.tree, node, now, is_animated);
+        self.panel.list(&self.tree, node);
+        self.panel.follow_focus();
+    }
+
+    fn select(&mut self, node: NodeId) {
+        self.place = self.tree.path(self.map.focus());
+        self.selection = Some(self.tree.path(node));
+        self.map.select(Some(node));
+    }
+
+    fn fulfil(&mut self, request: Request, now: f64) {
+        match request {
+            Request::Open(node) => self.open(node, now),
+            Request::GoUp => {
+                let left = self.map.focus();
+                if let Some(parent) = self.tree.node(left).parent {
+                    self.open(parent, now);
+                    self.select(left);
+                }
+            }
+            Request::Select(node) => self.select(node),
+            Request::Reveal(node) => {
+                if let Some(parent) = self.tree.node(node).parent
+                    && !self.map.is_noticeable(node)
+                {
+                    self.open(parent, now);
+                }
+                self.select(node);
+            }
+        }
     }
 
     pub fn zoom_to(&mut self, path: &str, now: f64) {
@@ -193,8 +243,22 @@ impl App {
         }
     }
 
+    pub fn reveal(&mut self, path: &str) {
+        if let Some(node) = self.tree.find(path) {
+            self.fulfil(Request::Reveal(node), 0.0);
+        }
+    }
+
     pub fn open_folder(&self) -> String {
         self.tree.path(self.map.focus())
+    }
+
+    pub fn selected_item(&self) -> Option<String> {
+        self.map.selected().map(|node| self.tree.path(node))
+    }
+
+    pub fn is_moving(&self, now: f64) -> bool {
+        self.map.is_moving(now)
     }
 
     pub fn is_scanned(&self) -> bool {
@@ -206,7 +270,12 @@ impl App {
     }
 
     pub fn draw(&mut self, ui: &mut Ui) {
-        self.take_updates(ui.input(|input| input.time));
+        let now = ui.input(|input| input.time);
+        self.take_updates(now);
+        let returned = |event: &Event| matches!(event, Event::WindowFocused(true));
+        if ui.input(|input| input.events.iter().any(returned)) {
+            self.motion.refresh();
+        }
         let window = ui.max_rect();
         let header_bottom = self.header(ui, window);
         ui.painter().hline(
@@ -216,37 +285,46 @@ impl App {
         );
         let body = window.with_min_y(header_bottom + 1.0);
         let divider = Stroke::new(1.0, LINE);
-        let (column, right_margin) = if window.width() < NARROW_WINDOW {
+        let is_narrow = window.width() < NARROW_WINDOW;
+        let (column, panel, right_margin) = if is_narrow {
             let panel_top = body.top() + body.height() * NARROW_MAP_SHARE;
             ui.painter().hline(body.x_range(), panel_top + 0.5, divider);
-            (body.with_max_y(panel_top), SIDE)
+            let panel = body.with_min_y(panel_top + 1.0);
+            (body.with_max_y(panel_top), panel, SIDE)
         } else {
             let panel_left = body.right() - PANEL_WIDTH;
             ui.painter()
                 .vline(panel_left + 0.5, body.y_range(), divider);
-            (body.with_max_x(panel_left), MAP_MARGIN)
+            let panel = body.with_min_x(panel_left + 1.0);
+            (body.with_max_x(panel_left), panel, MAP_MARGIN)
         };
 
-        let path_target = self.path_bar(ui, column);
-        let stage = Rect::from_min_max(
-            pos2(column.left() + SIDE, column.top() + PATH_BAR_HEIGHT),
+        let inside = Rect::from_min_max(
+            pos2(column.left() + SIDE, column.top()),
             column.max - vec2(right_margin, MAP_MARGIN),
         );
-        let map_target = self.map.show(ui, &self.tree, &self.stripes, stage);
-        let target = path_target
-            .or(map_target)
-            .or_else(|| self.parent_requested(ui));
-        if let Some(node) = target {
-            let now = ui.input(|input| input.time);
-            self.open(node, now);
+        let path = inside.with_max_y(inside.top() + path_bar::HEIGHT);
+        let stage = inside.with_min_y(path.bottom());
+        let from_path = path_bar::show(ui, &self.tree, self.map.focus(), path).map(Request::Open);
+        let from_map = self.map.show(ui, &self.tree, &self.stripes, stage);
+        let selected = self.map.selected();
+        let view = View {
+            tree: &self.tree,
+            open: self.map.focus(),
+            selected,
+            selected_is_drawn: selected.is_some_and(|node| self.map.is_drawn(node)),
+            undrawn: self
+                .map
+                .undrawn_inside(selected.unwrap_or(self.map.focus())),
+            is_animated: !self.motion.is_reduced(),
+            is_narrow,
+        };
+        let reaction = self.panel.show(ui, &view, panel);
+        self.map.mark(ui, &self.tree, stage, &reaction);
+        if let Some(request) = from_path.or(from_map).or(reaction.request) {
+            self.fulfil(request, now);
             ui.ctx().request_repaint();
         }
-    }
-
-    fn parent_requested(&self, ui: &Ui) -> Option<NodeId> {
-        ui.input(|input| input.key_pressed(Key::Backspace) || input.key_pressed(Key::Escape))
-            .then(|| self.tree.node(self.map.focus()).parent)
-            .flatten()
     }
 
     fn header(&self, ui: &Ui, window: Rect) -> f32 {
@@ -280,20 +358,55 @@ impl App {
         write(painter, x, second, &total_label, BODY, MID);
 
         let cleanup = text::measure(painter, "Cleanup list is empty", BUTTON);
-        let button = Rect::from_min_max(
-            pos2(right - cleanup.size().x - 32.0, TOP_ROW.bottom() - 39.6),
-            pos2(right, TOP_ROW.bottom()),
+        let status = text::measure(painter, &self.status_text(), BODY);
+        let button_width = cleanup.size().x + 32.0;
+        let status_width = status.size().x;
+        let both = status_width + HEADER_GAP + button_width;
+        let first_row_right = x + text::measure(painter, &used_label, BODY_STRONG)
+            .size()
+            .x
+            .max(text::measure(painter, &total_label, BODY).size().x);
+        let is_wrapped = first_row_right + HEADER_GAP + both > right;
+        let is_stacked = is_wrapped && left + both > right;
+        let mut row_bottom = TOP_ROW.bottom();
+        if is_stacked {
+            row_bottom += TOP_ROW_GAP + LINE_HEIGHT;
+        }
+        let status_bottom = row_bottom;
+        if is_wrapped {
+            row_bottom += TOP_ROW_GAP + BUTTON_HEIGHT;
+        }
+        let button_left = if is_stacked {
+            left
+        } else {
+            right - button_width
+        };
+        let button = Rect::from_min_size(
+            pos2(button_left, row_bottom - BUTTON_HEIGHT),
+            vec2(button_width, BUTTON_HEIGHT),
         );
         painter.rect_filled(button, 0.0, SURFACE);
         let button_baseline = BUTTON.baseline_in_line(button.top() + 10.0, LINE_HEIGHT);
         text::draw(painter, button.left() + 16.0, button_baseline, cleanup, MID);
-        let status = text::measure(painter, &self.status_text(), BODY);
-        let status_left = button.left() - 28.0 - status.size().x;
-        let status_baseline = BODY.baseline_in_line(TOP_ROW.bottom() - 27.6, LINE_HEIGHT);
+        let status_left = if is_wrapped {
+            left
+        } else {
+            button.left() - HEADER_GAP - status_width
+        };
+        let status_top = if is_stacked {
+            status_bottom - LINE_HEIGHT
+        } else {
+            row_bottom - 27.6
+        };
+        let status_baseline = BODY.baseline_in_line(status_top, LINE_HEIGHT);
         text::draw(painter, status_left, status_baseline, status, MID);
 
-        self.capacity_bar(painter, left, right);
-        let mut bottom = self.legend(painter, left, right);
+        let capacity = Rect::from_min_max(
+            pos2(left, row_bottom + TOP_ROW_GAP),
+            pos2(right, row_bottom + TOP_ROW_GAP + CAPACITY_HEIGHT),
+        );
+        self.capacity_bar(painter, capacity);
+        let mut bottom = self.legend(painter, capacity.bottom() + LEGEND_GAP, left, right);
         let limits = self.limits.as_ref().map(limits_text);
         for paragraph in self.notice.iter().chain(&limits) {
             let galley = text::wrap(painter, paragraph, BODY, right - left);
@@ -319,13 +432,9 @@ impl App {
         }
     }
 
-    fn capacity_bar(&self, painter: &Painter, left: f32, right: f32) {
-        let segment = |from: f32, to: f32| {
-            Rect::from_min_max(
-                pos2(from, CAPACITY_TOP),
-                pos2(to, CAPACITY_TOP + CAPACITY_HEIGHT),
-            )
-        };
+    fn capacity_bar(&self, painter: &Painter, bar: Rect) {
+        let (left, right) = (bar.left(), bar.right());
+        let segment = |from: f32, to: f32| Rect::from_x_y_ranges(from..=to, bar.y_range());
         let shown = self.tree.node(self.tree.root()).bytes;
         let fitted = (self.usage.used as f32 / shown.max(1) as f32).min(1.0);
         let scale = (right - left) / self.usage.capacity.max(1) as f32;
@@ -349,7 +458,7 @@ impl App {
         );
     }
 
-    fn legend(&self, painter: &Painter, left: f32, right: f32) -> f32 {
+    fn legend(&self, painter: &Painter, mut top: f32, left: f32, right: f32) -> f32 {
         let entries = self
             .totals
             .iter()
@@ -371,7 +480,6 @@ impl App {
                     .map(|amount| (LegendMark::Unread, "Unreadable", amount)),
             );
         let mut x = left;
-        let mut top = LEGEND_TOP;
         for (mark, label, amount) in entries {
             let label = text::measure(painter, label, LEGEND_LABEL);
             let amount = text::measure(painter, &amount, LEGEND_AMOUNT);
@@ -397,59 +505,6 @@ impl App {
             x += width + 20.0;
         }
         top + LEGEND_LINE
-    }
-
-    fn path_bar(&self, ui: &Ui, column: Rect) -> Option<NodeId> {
-        let bar = column.with_max_y(column.top() + PATH_BAR_HEIGHT);
-        let painter = ui.painter_at(bar);
-        let focus = self.map.focus();
-        let top = bar.center().y - LINE_HEIGHT / 2.0;
-        let baseline = PATH_PARENT.baseline_in_line(top, LINE_HEIGHT);
-        let mut x = bar.left() + SIDE - 7.0;
-        let mut target = None;
-        for (position, id) in self.tree.ancestry(focus).into_iter().enumerate() {
-            if position > 0 {
-                x = write(&painter, x + 2.0, baseline, "/", BODY, MID) + 2.0;
-            }
-            let node = self.tree.node(id);
-            let name = if node.parent.is_none() {
-                "Whole disk"
-            } else {
-                self.tree.name(id)
-            };
-            let style = if id == focus {
-                PATH_CURRENT
-            } else {
-                PATH_PARENT
-            };
-            let label = text::measure(&painter, name, style);
-            let button = Rect::from_min_max(
-                pos2(x, top - 4.0),
-                pos2(x + label.size().x + 14.0, top + LINE_HEIGHT + 4.0),
-            );
-            let response = ui.interact(
-                button,
-                Id::unique(("path", self.tree.path(id))),
-                Sense::click(),
-            );
-            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-            let highlighted = id == focus || response.hovered();
-            text::draw(
-                &painter,
-                x + 7.0,
-                baseline,
-                label,
-                if highlighted { INK } else { MID },
-            );
-            if response.has_focus() {
-                painter.rect_stroke(button, 0.0, Stroke::new(2.0, INK), StrokeKind::Inside);
-            }
-            if response.clicked() {
-                target = Some(id);
-            }
-            x = button.right();
-        }
-        target
     }
 }
 

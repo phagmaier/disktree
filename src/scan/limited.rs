@@ -55,6 +55,7 @@ struct Child {
     path: PathBuf,
     kind: FileType,
     bytes: u64,
+    listed: u64,
     link: Option<(u64, u64)>,
 }
 
@@ -168,6 +169,7 @@ impl Walk {
                     path,
                     kind: found.file_type(),
                     bytes: found.blocks() * STAT_BLOCK,
+                    listed: found.len(),
                     link: (found.nlink() > 1).then(|| (found.dev(), found.ino())),
                 }),
                 Err(error) => contents.is_complete &= error.kind() == ErrorKind::NotFound,
@@ -194,7 +196,7 @@ impl Listing {
             let known = child.link.and_then(|link| self.links.get(&link).copied());
             let bytes = match known {
                 Some(known) if known.is_duplicate_link && !is_duplicate_link => {
-                    self.items.take_bytes(known.item)
+                    self.items.take_sizes(known.item)
                 }
                 Some(_) => continue,
                 None => {
@@ -203,6 +205,7 @@ impl Listing {
                 }
             };
             let item = self.items.add(parent, &name, bytes);
+            self.items.set_listed(item, child.listed);
             if let Some(link) = child.link {
                 let linked = LinkedItem {
                     item,
@@ -252,6 +255,7 @@ mod tests {
         let size = fs::metadata(path("open/file")).unwrap().blocks() * STAT_BLOCK;
         assert!(size >= 40_000);
         assert_eq!(tree.node(tree.find("/open").unwrap()).bytes, size);
+        assert_eq!(tree.node(tree.find("/open").unwrap()).listed, 40_000);
         assert_eq!(tree.find("/locked"), None);
     }
 
@@ -264,6 +268,7 @@ mod tests {
                 kind: fs::metadata(folder.path()).unwrap().file_type(),
                 path,
                 bytes: 9,
+                listed: 5,
                 link: Some((1, 1)),
             };
             (parent, is_duplicate, child)
@@ -293,6 +298,7 @@ mod tests {
             }
             let tree = Tree::new(&listing.items, &[]);
             assert_eq!(tree.node(tree.find("/package").unwrap()).bytes, 9);
+            assert_eq!(tree.node(tree.root()).listed, 5);
             assert_eq!(tree.find("/.links"), None);
             assert_eq!(listing.found, 9);
         }

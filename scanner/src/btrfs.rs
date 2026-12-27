@@ -27,6 +27,9 @@ const CHUNK_ITEM: u8 = 228;
 const FOLDER_ENTRY: u8 = 2;
 const INODE_ITEM: u8 = 1;
 
+const FILE_TYPE_MASK: u32 = 0o170_000;
+const FOLDER_TYPE: u32 = 0o040_000;
+
 const INLINE_EXTENT: u8 = 0;
 const INLINE_HEADER_SIZE: usize = 21;
 
@@ -312,6 +315,10 @@ pub enum FileEntry<'a> {
         address: Option<u64>,
         bytes: u64,
     },
+    Length {
+        inode: u64,
+        bytes: u64,
+    },
 }
 
 impl<'a> Node<'a> {
@@ -439,6 +446,15 @@ impl<'a> Node<'a> {
             }
             let mut reader = Reader::new(data);
             match key.kind {
+                INODE_ITEM => {
+                    reader.skip(8 + 8)?;
+                    let bytes = reader.u64()?;
+                    reader.skip(8 + 8 + 4 + 4 + 4)?;
+                    let is_folder = reader.u32()? & FILE_TYPE_MASK == FOLDER_TYPE;
+                    if bytes > 0 && !is_folder {
+                        visit(FileEntry::Length { inode, bytes });
+                    }
+                }
                 INODE_REF => {
                     while !reader.is_empty() {
                         reader.skip(8)?;

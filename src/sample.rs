@@ -13,6 +13,7 @@ struct SampleEntry {
     children: Option<Vec<SampleEntry>>,
     #[serde(default)]
     gigabytes: f64,
+    listed_gigabytes: Option<f64>,
     kind: Option<String>,
     reclaim: Option<String>,
 }
@@ -37,8 +38,10 @@ pub fn tree() -> Tree {
 
 fn add_children(items: &mut Items, parent: u32, folder: SampleEntry) {
     for entry in folder.children.into_iter().flatten() {
-        let bytes = (entry.gigabytes * 1e9).round() as u64;
-        let item = items.add(parent, &entry.name, bytes);
+        let item = items.add(parent, &entry.name, bytes(entry.gigabytes));
+        if let Some(listed) = entry.listed_gigabytes {
+            items.set_listed(item, bytes(listed));
+        }
         if entry.children.is_some() {
             add_children(items, item, entry);
         } else {
@@ -46,6 +49,10 @@ fn add_children(items: &mut Items, parent: u32, folder: SampleEntry) {
             items.describe(item, kind_named(entry.kind.as_deref()), reclaimable);
         }
     }
+}
+
+fn bytes(gigabytes: f64) -> u64 {
+    (gigabytes * 1e9).round() as u64
 }
 
 fn kind_named(name: Option<&str>) -> Kind {

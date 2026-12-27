@@ -9,7 +9,7 @@ const KINDS: [Kind; 6] = [
     Kind::Mixed,
 ];
 const RECLAIMABLE: u8 = 0x80;
-const LEAST_NODE_BYTES: usize = 4;
+const LEAST_NODE_BYTES: usize = 5;
 
 impl Tree {
     pub fn pack(&self, out: &mut Vec<u8>) {
@@ -18,6 +18,7 @@ impl Tree {
             put_number(out, node.child_count.into());
             put_number(out, node.name.len() as u64);
             put_number(out, node.bytes);
+            put_number(out, node.listed);
             let kind = KINDS.iter().position(|&kind| kind == node.kind);
             let kind = kind.expect("every kind is listed") as u8;
             out.push(kind | if node.reclaimable { RECLAIMABLE } else { 0 });
@@ -37,6 +38,7 @@ impl Tree {
             let child_count = u32::try_from(take_number(&mut packed)?).ok()?;
             let name_length = u32::try_from(take_number(&mut packed)?).ok()?;
             let bytes = take_number(&mut packed)?;
+            let listed = take_number(&mut packed)?;
             let flags = take_byte(&mut packed)?;
             let name_end = name_start.checked_add(name_length)?;
             let first_child = next_child;
@@ -50,6 +52,7 @@ impl Tree {
                 child_count,
                 parent: None,
                 bytes,
+                listed,
                 kind: *KINDS.get(usize::from(flags & !RECLAIMABLE))?,
                 reclaimable: flags & RECLAIMABLE != 0,
             });
@@ -113,18 +116,22 @@ mod tests {
         items.add(user, "largest", u64::MAX / 2);
         let build = items.add(user, "target", 300);
         items.describe(build, Kind::Projects, true);
+        items.set_listed(build, 900);
         let pictures = items.add(ROOT_ITEM, "pictures", 0);
         items.add(pictures, "a", 127);
         items.add(pictures, "b", 128);
         Tree::new(&items, &[("/pictures".into(), Kind::Media)])
     }
 
-    fn describe(tree: &Tree) -> Vec<(String, u64, Kind, bool, Option<NodeId>)> {
+    type Described = (String, [u64; 2], Kind, bool, Option<NodeId>);
+
+    fn describe(tree: &Tree) -> Vec<Described> {
         (0..tree.nodes.len() as u32)
             .map(|index| {
                 let node = tree.node(NodeId(index));
                 let path = tree.path(NodeId(index));
-                (path, node.bytes, node.kind, node.reclaimable, node.parent)
+                let sizes = [node.bytes, node.listed];
+                (path, sizes, node.kind, node.reclaimable, node.parent)
             })
             .collect()
     }
@@ -138,6 +145,7 @@ mod tests {
         assert_eq!(describe(&unpacked), describe(&tree));
         let build = unpacked.find("/home/üser/target").unwrap();
         assert_eq!(unpacked.node(build).bytes, 300);
+        assert_eq!(unpacked.node(build).listed, 900);
         assert!(unpacked.node(build).reclaimable);
     }
 

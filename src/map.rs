@@ -1,16 +1,22 @@
-use std::sync::Arc;
+use std::{
+    collections::HashSet,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use eframe::egui::{
-    Color32, CursorIcon, Galley, Id, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
-    Vec2, emath::GuiRounding, epaint::RectShape, pos2, vec2,
+    Color32, CursorIcon, EventFilter, Galley, Id, Key, Modifiers, Painter, Pos2, Rect, Role, Sense,
+    Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, emath::GuiRounding, epaint::RectShape, pos2,
+    vec2,
 };
 
 use crate::{
     format,
-    layout::Layout,
+    layout::{Layout, Undrawn},
+    panel::Reaction,
     stripes::Stripes,
     text::{self, TextStyle},
-    theme::{BACKGROUND, INK, LINE, MID, SURFACE, TILE_INK, kind_color},
+    theme::{BACKGROUND, DEEP, INK, LINE, MID, RED, SURFACE, TILE_INK, kind_color},
     transition::{Frame, Transition},
     tree::{Kind, Node, NodeId, Tree},
 };
@@ -20,11 +26,40 @@ const FOLDER_SIZE: TextStyle = TextStyle::new(13.0, 500.0);
 const SHORT_NAME: TextStyle = TextStyle::new(12.5, 600.0);
 const SHORT_SIZE: TextStyle = TextStyle::new(12.5, 500.0);
 const BLOCK_NAME: TextStyle = TextStyle::new(13.5, 600.0);
+const FOLDER_LABEL_HEIGHT: f32 = 24.0;
+const BLOCK_LABEL_HEIGHT: f32 = 72.0;
 const AMOUNT_WEIGHT: f32 = 800.0;
 const AMOUNT_SIZE_STEP: f32 = 0.5;
+const NEW_LABEL_TIME: Duration = Duration::from_millis(3);
+const NOTICEABLE_SIDE: f32 = 12.0;
+const LEAST_OUTLINE: f32 = 8.0;
+const TIP_NAME: TextStyle = TextStyle::new(14.0, 700.0);
+const TIP_BODY: TextStyle = TextStyle::new(13.0, 400.0);
+const TIP_WIDTH: f32 = 320.0;
+const TIP_PADDING: Vec2 = vec2(13.0, 9.0);
+const TIP_RULE: f32 = 2.0;
+const TIP_NAME_HEIGHT: f32 = 19.6;
+const TIP_LINE_HEIGHT: f32 = 18.2;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Request {
+    Open(NodeId),
+    GoUp,
+    Select(NodeId),
+    Reveal(NodeId),
+}
+
+#[derive(Clone, Copy)]
+struct Pointed {
+    node: NodeId,
+    position: Pos2,
+}
 
 pub struct Map {
     focus: NodeId,
+    selected: Option<NodeId>,
+    pointed: Option<Pointed>,
+    labelled: HashSet<NodeId>,
     size: Vec2,
     layout: Layout,
     transition: Transition,
@@ -36,6 +71,9 @@ impl Map {
         let transition = Transition::still(&layout);
         Self {
             focus,
+            selected: None,
+            pointed: None,
+            labelled: HashSet::new(),
             size: Vec2::ZERO,
             layout,
             transition,
@@ -46,28 +84,61 @@ impl Map {
         self.focus
     }
 
+    pub fn selected(&self) -> Option<NodeId> {
+        self.selected
+    }
+
+    pub fn select(&mut self, node: Option<NodeId>) {
+        self.selected = node;
+    }
+
+    pub fn is_noticeable(&self, node: NodeId) -> bool {
+        self.layout.get(node).is_some_and(|cell| {
+            cell.rect.width() >= NOTICEABLE_SIDE && cell.rect.height() >= NOTICEABLE_SIDE
+        })
+    }
+
+    pub fn is_drawn(&self, node: NodeId) -> bool {
+        self.layout.get(node).is_some()
+    }
+
+    pub fn undrawn_inside(&self, node: NodeId) -> Undrawn {
+        self.layout
+            .get(node)
+            .map(|cell| cell.undrawn)
+            .unwrap_or_default()
+    }
+
     pub fn is_moving(&self, now: f64) -> bool {
         self.transition.is_moving(now)
     }
 
-    pub fn replace(&mut self, tree: &Tree, focus: NodeId) {
+    pub fn replace(&mut self, tree: &Tree, focus: NodeId, selected: Option<NodeId>) {
         self.focus = focus;
+        self.selected = selected;
+        self.pointed = None;
+        self.labelled.clear();
         self.layout = Layout::new(tree, focus, self.size);
         self.transition = Transition::still(&self.layout);
     }
 
-    pub fn zoom(&mut self, tree: &Tree, focus: NodeId, now: f64) {
+    pub fn zoom(&mut self, tree: &Tree, focus: NodeId, now: f64, is_animated: bool) {
+        self.selected = None;
         if focus == self.focus {
             return;
         }
         let shown = self.transition.frames(now);
         let next = Layout::new(tree, focus, self.size);
-        self.transition = Transition::between(&shown, &next, self.focus, focus, now);
+        self.transition = if is_animated {
+            Transition::between(&shown, &next, self.focus, focus, now)
+        } else {
+            Transition::still(&next)
+        };
         self.layout = next;
         self.focus = focus;
     }
 
-    pub fn show(&mut self, ui: &Ui, tree: &Tree, stripes: &Stripes, area: Rect) -> Option<NodeId> {
+    pub fn show(&mut self, ui: &Ui, tree: &Tree, stripes: &Stripes, area: Rect) -> Option<Request> {
         if area.size() != self.size {
             self.size = area.size();
             self.layout = Layout::new(tree, self.focus, self.size);
@@ -84,27 +155,211 @@ impl Map {
 
         let painter = ui.painter_at(Rect::from_min_size(origin, area.size()));
         painter.rect_filled(painter.clip_rect(), 0.0, BACKGROUND);
+        let labelled_before = std::mem::take(&mut self.labelled);
+        let mut spent = Duration::ZERO;
         for frame in self.transition.frames(now) {
+            let rect = frame.rect.translate(origin.to_vec2());
+            if !rect.intersects(painter.clip_rect()) {
+                continue;
+            }
             let mut faded = painter.clone();
             faded.set_opacity(frame.opacity);
-            Block {
+            let node = frame.cell.node;
+            let block = Block {
                 painter: &faded,
-                node: tree.node(frame.cell.node),
-                name: tree.name(frame.cell.node),
-                rect: frame.rect.translate(origin.to_vec2()),
+                node: tree.node(node),
+                name: tree.name(node),
+                rect,
                 moving,
+            };
+            block.paint(&frame, stripes, origin);
+            let is_due = !moving || labelled_before.contains(&node) || spent < NEW_LABEL_TIME;
+            if is_due && block.has_label(&frame) {
+                let started = Instant::now();
+                block.label(&frame);
+                spent += started.elapsed();
+                self.labelled.insert(node);
             }
-            .paint(&frame, stripes, origin);
         }
 
-        let response = ui.interact(area, Id::unique("map"), Sense::click());
-        let pointer = response.hover_pos()?;
-        let node = self.layout.deepest_at((pointer - origin).to_pos2())?.node;
-        let can_open = node != self.focus && tree.node(node).has_children();
-        if can_open {
+        let id = Id::unique("map");
+        let from_keys = self.read_keys(ui, tree, id);
+        let response = ui.interact(area, id, Sense::click());
+        response.widget_info(|| WidgetInfo::labeled(Role::Canvas, true, self.describe(tree)));
+        if response.has_focus() {
+            let own_keys = EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: true,
+                tab: false,
+            };
+            ui.memory_mut(|memory| memory.set_focus_lock_filter(id, own_keys));
+            if response.gained_focus() {
+                ui.ctx().request_repaint();
+            }
+        }
+
+        let node_at = |position: Pos2| {
+            let cell = self.layout.deepest_at((position - origin).to_pos2())?;
+            (cell.node != self.focus).then_some(Pointed {
+                node: cell.node,
+                position,
+            })
+        };
+        let clicked = response
+            .interact_pointer_pos()
+            .filter(|_| response.clicked())
+            .and_then(node_at)
+            .map(|pointed| activate(tree, pointed.node));
+        self.pointed = response.hover_pos().and_then(node_at);
+        if self.pointed.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        (can_open && response.clicked()).then_some(node)
+        from_keys.or(clicked)
+    }
+
+    fn describe(&self, tree: &Tree) -> String {
+        let place = tree.title(self.focus);
+        let selected = self.selected.map_or_else(
+            || "nothing selected".to_owned(),
+            |node| {
+                let size = format::size(tree.node(node).bytes);
+                format!("{} selected, {size}", tree.title(node))
+            },
+        );
+        format!(
+            "Disk map of {place}, {selected}. \
+             Arrow keys move, Enter opens, Backspace goes up."
+        )
+    }
+
+    fn read_keys(&self, ui: &Ui, tree: &Tree, id: Id) -> Option<Request> {
+        let focused = ui.memory(|memory| memory.focused());
+        let pressed = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+        if pressed(Key::Backspace) || pressed(Key::Escape) {
+            return Some(Request::GoUp);
+        }
+        if focused.is_some_and(|focused| focused != id) {
+            return None;
+        }
+        if pressed(Key::Enter) {
+            return self.selected.map(|node| activate(tree, node));
+        }
+        if pressed(Key::ArrowRight) || pressed(Key::ArrowDown) {
+            return self.sibling(tree, 1).map(Request::Select);
+        }
+        if pressed(Key::ArrowLeft) || pressed(Key::ArrowUp) {
+            return self.sibling(tree, -1).map(Request::Select);
+        }
+        None
+    }
+
+    fn sibling(&self, tree: &Tree, step: isize) -> Option<NodeId> {
+        let folder = self
+            .selected
+            .and_then(|node| tree.node(node).parent)
+            .filter(|&parent| self.layout.get(parent).is_some_and(|cell| cell.open))
+            .unwrap_or(self.focus);
+        let siblings: Vec<_> = tree
+            .node(folder)
+            .children()
+            .filter(|&child| self.is_drawn(child))
+            .collect();
+        let current = siblings
+            .iter()
+            .position(|&sibling| Some(sibling) == self.selected);
+        let next = current.map_or(0, |position| {
+            (position as isize + step).rem_euclid(siblings.len() as isize) as usize
+        });
+        siblings.get(next).copied()
+    }
+
+    pub fn mark(&self, ui: &Ui, tree: &Tree, area: Rect, listed: &Reaction) {
+        if ui.memory(|memory| memory.has_focus(Id::unique("map"))) {
+            let ring = area.expand(4.0);
+            let stroke = Stroke::new(2.0, INK);
+            ui.painter()
+                .rect_stroke(ring, 0.0, stroke, StrokeKind::Inside);
+        }
+        if self.is_moving(ui.input(|input| input.time)) {
+            return;
+        }
+        let origin = area.min.round_to_pixels(ui.pixels_per_point());
+        let painter = ui.painter_at(Rect::from_min_size(origin, area.size()));
+        let pointed = listed
+            .hovered
+            .or(self.pointed.map(|pointed| pointed.node))
+            .or(listed.focused);
+        for (node, color, width) in [(pointed, INK, 2.0), (self.selected, RED, 3.0)] {
+            if let Some(rect) = node.and_then(|node| self.outline(tree, node)) {
+                let rect = rect
+                    .translate(origin.to_vec2())
+                    .round_to_pixels(painter.pixels_per_point());
+                painter.rect_stroke(rect, 0.0, Stroke::new(width, color), StrokeKind::Inside);
+            }
+        }
+        if let Some(pointed) = self.pointed {
+            self.show_tip(&painter, tree, pointed);
+        }
+    }
+
+    fn outline(&self, tree: &Tree, node: NodeId) -> Option<Rect> {
+        let cell = std::iter::successors(Some(node), |&node| tree.node(node).parent)
+            .find_map(|node| self.layout.get(node))
+            .filter(|cell| cell.node != self.focus)?;
+        let missing = (Vec2::splat(LEAST_OUTLINE) - cell.rect.size()).max(Vec2::ZERO);
+        Some(cell.rect.expand2(missing / 2.0))
+    }
+
+    fn show_tip(&self, painter: &Painter, tree: &Tree, pointed: Pointed) {
+        let node = tree.node(pointed.node);
+        let whole = tree.node(self.focus).bytes.max(1);
+        let share = format::share(node.bytes as f64 / whole as f64);
+        let size = format!("{}, {share} of this view", format::size(node.bytes));
+        let undrawn = self.undrawn_inside(pointed.node).describe();
+        let room = TIP_WIDTH - TIP_PADDING.x * 2.0;
+        let line = |content: &str, style, color, height, rows| {
+            let galley = text::paragraph(painter, &[(content, style, color)], room, height, rows);
+            (style.baseline_in_line(0.0, height), galley)
+        };
+        let mut lines = vec![
+            line(tree.title(pointed.node), TIP_NAME, INK, TIP_NAME_HEIGHT, 3),
+            line(&size, TIP_BODY, MID, TIP_LINE_HEIGHT, 1),
+        ];
+        lines.extend(undrawn.map(|text| line(&text, TIP_BODY, MID, TIP_LINE_HEIGHT, 2)));
+
+        let size = lines.iter().fold(Vec2::ZERO, |size, (_, line)| {
+            vec2(size.x.max(line.size().x), size.y + line.size().y)
+        }) + TIP_PADDING * 2.0
+            + vec2(0.0, TIP_RULE);
+        let stage = painter.clip_rect();
+        let left = (pointed.position.x + 16.0)
+            .min(stage.right() - size.x - 4.0)
+            .max(stage.left());
+        let below = pointed.position.y + 18.0;
+        let top = if below + size.y > stage.bottom() {
+            (pointed.position.y - size.y - 10.0).max(stage.top())
+        } else {
+            below
+        };
+        let tip =
+            Rect::from_min_size(pos2(left, top), size).round_to_pixels(painter.pixels_per_point());
+        painter.rect(tip, 0.0, DEEP, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        painter.rect_filled(tip.with_max_y(tip.top() + TIP_RULE), 0.0, INK);
+        let mut y = tip.top() + TIP_RULE + TIP_PADDING.y;
+        for (baseline, line) in lines {
+            let height = line.size().y;
+            text::draw(painter, tip.left() + TIP_PADDING.x, y + baseline, line, INK);
+            y += height;
+        }
+    }
+}
+
+fn activate(tree: &Tree, node: NodeId) -> Request {
+    if tree.node(node).has_children() {
+        Request::Open(node)
+    } else {
+        Request::Select(node)
     }
 }
 
@@ -123,7 +378,6 @@ impl Block<'_> {
         }
         if frame.cell.open {
             self.fill(self.painter, self.rect, SURFACE, Stroke::new(1.0, LINE));
-            self.label_folder();
             return;
         }
         let color = kind_color(self.node.kind);
@@ -131,7 +385,29 @@ impl Block<'_> {
         if self.node.reclaimable {
             stripes.cover(self.painter, self.settle(self.rect), origin);
         }
-        self.label_block(color);
+    }
+
+    fn has_label(&self, frame: &Frame) -> bool {
+        if frame.cell.depth == 0 {
+            return false;
+        }
+        let height = if frame.cell.open {
+            FOLDER_LABEL_HEIGHT
+        } else if self.rect.width() < 34.0 || self.rect.height() < 15.0 {
+            return false;
+        } else {
+            self.rect.height().min(BLOCK_LABEL_HEIGHT)
+        };
+        let label = self.rect.with_max_y(self.rect.top() + height);
+        label.intersects(self.painter.clip_rect())
+    }
+
+    fn label(&self, frame: &Frame) {
+        if frame.cell.open {
+            self.label_folder();
+        } else {
+            self.label_block(kind_color(self.node.kind));
+        }
     }
 
     fn settle(&self, rect: Rect) -> Rect {
@@ -180,10 +456,7 @@ impl Block<'_> {
 
     fn label_block(&self, fill: Color32) {
         let (width, height) = (self.rect.width(), self.rect.height());
-        if width < 34.0 || height < 15.0 {
-            return;
-        }
-        let painter = self.painter.with_clip_rect(self.rect);
+        let painter = self.painter;
         let color = if self.node.kind == Kind::Mixed {
             INK
         } else {
@@ -204,19 +477,19 @@ impl Block<'_> {
                     pos2(x - 4.0, baseline - size),
                     vec2(galley.size().x + 8.0, size * 1.28),
                 );
-                self.fill(&painter, behind, backing, Stroke::NONE);
+                self.fill(painter, behind, backing, Stroke::NONE);
             }
-            self.write(&painter, x, baseline, galley, color);
+            self.write(painter, x, baseline, galley, color);
         };
 
         if height < 54.0 {
             let baseline = self.rect.center().y + 4.5;
-            let Some(name) = text::fit(&painter, self.name, SHORT_NAME, room) else {
+            let Some(name) = text::fit(painter, self.name, SHORT_NAME, room) else {
                 return;
             };
             let name_width = name.size().x;
             write(name, left, baseline, 12.5);
-            let amount = text::measure(&painter, &amount, SHORT_SIZE);
+            let amount = text::measure(painter, &amount, SHORT_SIZE);
             let amount_width = amount.size().x;
             if name_width + amount_width + 10.0 < room {
                 let x = self.rect.right() - padding - amount_width;
@@ -226,17 +499,15 @@ impl Block<'_> {
         }
 
         let top = self.rect.top() + padding;
-        if let Some(name) = text::fit(&painter, self.name, BLOCK_NAME, room) {
+        if let Some(name) = text::fit(painter, self.name, BLOCK_NAME, room) {
             write(name, left, top + 11.0, 13.5);
         }
         let mut size = ((width * height).sqrt() / 6.5).clamp(14.0, 38.0);
-        let natural = text::measure(&painter, &amount, amount_style(size))
-            .size()
-            .x;
+        let natural = text::measure(painter, &amount, amount_style(size)).size().x;
         if natural > room {
             size = (size * room / natural).max(12.0);
         }
-        let amount = text::measure(&painter, &amount, amount_style(size));
+        let amount = text::measure(painter, &amount, amount_style(size));
         if amount.size().x <= room && height > padding * 2.0 + 16.0 + size * 0.8 {
             write(amount, left, top + 17.0 + size * 0.86, size * 0.9);
         }

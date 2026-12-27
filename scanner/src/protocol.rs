@@ -13,6 +13,7 @@ const FAILED: u8 = 4;
 
 const NAME: u8 = 1;
 const EXTENT: u8 = 2;
+const LENGTH: u8 = 3;
 
 const LARGEST_MESSAGE: u32 = 256 << 20;
 
@@ -50,6 +51,10 @@ pub enum Record<'a> {
         address: Option<u64>,
         bytes: u64,
     },
+    Length {
+        inode: u64,
+        bytes: u64,
+    },
 }
 
 impl Record<'_> {
@@ -75,6 +80,11 @@ impl Record<'_> {
                 out.extend(address.unwrap_or(0).to_le_bytes());
                 out.extend(bytes.to_le_bytes());
             }
+            Record::Length { inode, bytes } => {
+                out.push(LENGTH);
+                out.extend(inode.to_le_bytes());
+                out.extend(bytes.to_le_bytes());
+            }
         }
     }
 }
@@ -94,6 +104,10 @@ fn next_record<'a>(reader: &mut Reader<'a>) -> Result<Record<'a>, OutOfBounds> {
         EXTENT => Ok(Record::Extent {
             inode: reader.u64()?,
             address: Some(reader.u64()?).filter(|&address| address != 0),
+            bytes: reader.u64()?,
+        }),
+        LENGTH => Ok(Record::Length {
+            inode: reader.u64()?,
             bytes: reader.u64()?,
         }),
         _ => Err(OutOfBounds),
@@ -236,6 +250,11 @@ mod tests {
             inode: 257,
             address: Some(4096),
             bytes: 8192,
+        }
+        .encode(&mut records);
+        Record::Length {
+            inode: 257,
+            bytes: 20_000,
         }
         .encode(&mut records);
         vec![

@@ -501,6 +501,7 @@ fn record(entry: FileEntry) -> Record {
             address,
             bytes,
         },
+        FileEntry::Length { inode, bytes } => Record::Length { inode, bytes },
     }
 }
 

@@ -21,14 +21,15 @@ Excluded: background services or timers, SSH and remote scanning, network shares
 [prototypes/blocks.html](prototypes/blocks.html) is the accepted reference for layout, colours, type, density, motion and wording. The user chose it on 2026-12-26 over ring and column layouts. Its data is invented, and where it differs from this spec, the spec wins.
 
 - **Header:** free space as the largest text, used and total, a to-scale capacity bar split by kind, a legend with totals, scan status, and the cleanup button.
-- **Map:** nested rectangles, area proportional to size on disk, up to four levels deep. Clicking a folder zooms in (420 ms ease-out); Backspace, Escape or the path bar goes up. Reduced-motion settings remove the animation.
+- **Map:** nested rectangles, area proportional to size on disk, up to four levels deep. Clicking a folder zooms in (420 ms ease-out); Backspace, Escape or the path bar goes up. With Hyprland's `animations:enabled` off, the switch the Hermes shell also follows, it changes at once. The app reads it at launch and whenever its window regains focus.
 - **Folder chains** with a single folder inside, such as `.local/share`, show as one block.
-- **Items too small to draw** still count toward their folder. Hovering or listing the folder reaches them.
+- **Items too small to draw** still count toward their folder. Hovering or selecting a folder drawn with its contents says how many are missing and their total.
+- **Largest** lists the 14 biggest files in the open folder. Choosing one selects its block, opening the folder it is in when that block is too small to notice. If it is still too small to draw, the details say so.
 - **Colour means kind:** Nix `#5b8fe6`, apps and games `#d08a2a`, projects `#1f8f63`, media `#c45fa8`, system `#85838a`, mixed folders `#3a3a3f`. Diagonal stripes mean reclaimable. Red is only for the selection, the current tab and destructive or primary actions.
 - **Other tokens** (surfaces, text, Archivo, square corners, no shadows) follow the Hermes design spec, `~/Hermes/docs/SPEC.md`, Design tokens. Colours come from the published Hermes theme when it is present, with these values built in as the fallback.
 - **Tabs:** Changed and Reclaim move to the whole disk and grey out unrelated blocks. Nix opens the store.
 - **Narrow windows:** below 1000 px wide, the side panel moves under the map.
-- **Keyboard:** arrows move between siblings, Enter opens, Backspace goes up, Space adds or removes the selection from the cleanup list. Focus is always visible.
+- **Keyboard:** arrows move between siblings, Enter opens, Backspace goes up and selects the folder just left, Space adds or removes the selection from the cleanup list. Focus is always visible.
 
 ### Scanning
 

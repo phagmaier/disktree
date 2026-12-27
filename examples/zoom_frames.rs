@@ -38,6 +38,7 @@ struct Drive {
     previous: Option<Instant>,
     intervals: Vec<Duration>,
     work: Vec<Duration>,
+    late: Vec<String>,
 }
 
 impl eframe::App for Drive {
@@ -48,7 +49,17 @@ impl eframe::App for Drive {
         }
         if self.zooms > 0 && now - self.zoomed < ZOOM {
             if let Some(previous) = self.previous {
-                self.intervals.push(now - previous);
+                let interval = now - previous;
+                self.intervals.push(interval);
+                if interval > LATE_FRAME {
+                    let stop = STOPS[(self.zooms - 1) % STOPS.len()];
+                    let into = now - self.zoomed;
+                    let work = frame.info().cpu_usage.map(Duration::from_secs_f32);
+                    self.late.push(format!(
+                        "  {interval:.1?}, {into:.0?} into zoom {} to {stop}, work {work:.1?}",
+                        self.zooms
+                    ));
+                }
             }
             if let Some(seconds) = frame.info().cpu_usage {
                 self.work.push(Duration::from_secs_f32(seconds));
@@ -78,11 +89,6 @@ impl Drive {
     fn report(&mut self, ui: &Ui) {
         self.intervals.sort();
         self.work.sort();
-        let late = self
-            .intervals
-            .iter()
-            .filter(|gap| **gap > LATE_FRAME)
-            .count();
         let total: Duration = self.intervals.iter().sum();
         let rate = self.intervals.len() as f64 / total.as_secs_f64();
         println!("window {:?}", ui.max_rect().size());
@@ -90,7 +96,10 @@ impl Drive {
             "{ZOOMS} zooms, {} frames, {rate:.1} fps",
             self.intervals.len()
         );
-        println!("late frames (over {LATE_FRAME:?}): {late}");
+        println!("late frames (over {LATE_FRAME:?}): {}", self.late.len());
+        for late in &self.late {
+            println!("{late}");
+        }
         println!("interval {}", percentiles(&self.intervals));
         println!("processor time {}", percentiles(&self.work));
     }
@@ -108,9 +117,11 @@ fn percentiles(sorted: &[Duration]) -> String {
 }
 
 fn main() -> eframe::Result {
+    let mut options = window_options();
+    options.viewport = options.viewport.with_fullscreen(true);
     eframe::run_native(
         APP_ID,
-        window_options(),
+        options,
         Box::new(|creation| {
             let now = Instant::now();
             let ctx = &creation.egui_ctx;
@@ -130,6 +141,7 @@ fn main() -> eframe::Result {
                 previous: None,
                 intervals: Vec::new(),
                 work: Vec::new(),
+                late: Vec::new(),
             }))
         }),
     )

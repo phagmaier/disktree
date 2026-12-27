@@ -5,7 +5,7 @@ use eframe::egui::{
     TextFormat,
     emath::GuiRounding,
     epaint::{FontColorTransferFunction, text::VariationCoords},
-    text::LayoutJob,
+    text::{LayoutJob, TextWrapping},
 };
 
 const FAMILY: &str = "Archivo";
@@ -70,7 +70,10 @@ pub fn install_font(ctx: &Context) {
 }
 
 pub fn measure(painter: &Painter, text: &str, style: TextStyle) -> Arc<Galley> {
-    painter.layout_job(LayoutJob::single_section(text.to_owned(), style.format()))
+    painter.layout_job(LayoutJob {
+        break_on_newline: false,
+        ..LayoutJob::single_section(text.to_owned(), style.format())
+    })
 }
 
 pub fn fit(painter: &Painter, text: &str, style: TextStyle, width: f32) -> Option<Arc<Galley>> {
@@ -80,9 +83,93 @@ pub fn fit(painter: &Painter, text: &str, style: TextStyle, width: f32) -> Optio
     }
     let ends: Vec<_> = text.char_indices().map(|(end, _)| end).skip(2).collect();
     let shorten = |end: usize| measure(painter, &format!("{}{ELLIPSIS}", &text[..end]), style);
-    let fitting = ends.partition_point(|&end| shorten(end).size().x <= width);
+    let room = width - ellipsis_width(painter, style);
+    let likely = glyph_edges(&whole, text).map(|edges| {
+        let fits = |&end: &usize| edges[text[..end].chars().count()] <= room;
+        ends.partition_point(fits)
+    });
+    let fitting = boundary(ends.len(), likely, |position| {
+        shorten(ends[position]).size().x <= width
+    });
     let longest = ends[..fitting].last()?;
     Some(shorten(*longest))
+}
+
+pub fn fit_end(painter: &Painter, text: &str, style: TextStyle, width: f32) -> Option<Arc<Galley>> {
+    let whole = measure(painter, text, style);
+    if whole.size().x <= width {
+        return Some(whole);
+    }
+    let starts: Vec<_> = text
+        .char_indices()
+        .map(|(start, _)| start)
+        .skip(1)
+        .collect();
+    let shorten = |start: usize| measure(painter, &format!("{ELLIPSIS}{}", &text[start..]), style);
+    let too_wide = boundary(starts.len(), None, |position| {
+        shorten(starts[position]).size().x > width
+    });
+    starts.get(too_wide).map(|&start| shorten(start))
+}
+
+fn ellipsis_width(painter: &Painter, style: TextStyle) -> f32 {
+    measure(painter, &ELLIPSIS.to_string(), style).size().x
+}
+
+fn glyph_edges(whole: &Galley, text: &str) -> Option<Vec<f32>> {
+    let [row] = &whole.rows[..] else {
+        return None;
+    };
+    let edges: Vec<_> = row
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.pos.x)
+        .chain([row.size.x])
+        .collect();
+    (edges.len() == text.chars().count() + 1).then_some(edges)
+}
+
+fn boundary(count: usize, likely: Option<usize>, holds: impl Fn(usize) -> bool) -> usize {
+    let (mut low, mut high) = (0, count);
+    let mut next = likely;
+    while low < high {
+        let middle = next.map_or(low + (high - low) / 2, |likely| likely.clamp(low, high - 1));
+        if holds(middle) {
+            low = middle + 1;
+            next = next.map(|_| middle + 1);
+        } else {
+            high = middle;
+            next = next.map(|_| middle.saturating_sub(1));
+        }
+    }
+    low
+}
+
+pub fn paragraph(
+    painter: &Painter,
+    parts: &[(&str, TextStyle, Color32)],
+    width: f32,
+    line_height: f32,
+    most_rows: usize,
+) -> Arc<Galley> {
+    let mut job = LayoutJob {
+        wrap: TextWrapping {
+            max_width: width,
+            max_rows: most_rows,
+            ..Default::default()
+        },
+        break_on_newline: false,
+        ..Default::default()
+    };
+    for &(text, style, color) in parts {
+        let format = TextFormat {
+            color,
+            line_height: Some(line_height),
+            ..style.format()
+        };
+        job.append(text, 0.0, format);
+    }
+    painter.layout_job(job)
 }
 
 pub fn wrap(painter: &Painter, text: &str, style: TextStyle, width: f32) -> Arc<Galley> {
@@ -117,12 +204,18 @@ mod tests {
     const STYLE: TextStyle = TextStyle::new(13.5, 600.0);
 
     #[test]
-    fn a_name_is_shortened_to_the_longest_start_that_fits() {
+    fn a_name_is_shortened_to_the_longest_start_or_end_that_fits() {
         let ctx = Context::default();
         install_font(&ctx);
         let output = ctx.run_ui(RawInput::default(), |ui| {
             let painter = ui.painter();
-            for name in ["nixos-27.05.iso", "2026-12-14 session.mkv", "node_modules"] {
+            for name in [
+                "nixos-27.05.iso",
+                "2026-12-14 session.mkv",
+                "node_modules",
+                "\ntwo\nlines",
+            ] {
+                assert_eq!(measure(painter, name, STYLE).rows.len(), 1);
                 let starts: Vec<_> = (2..name.len())
                     .map(|kept| format!("{}{ELLIPSIS}", &name[..kept]))
                     .collect();
@@ -141,6 +234,16 @@ mod tests {
                     let shown = fit(painter, name, STYLE, width);
                     let shown = shown.as_ref().map(|galley| galley.text());
                     assert_eq!(shown, expected, "{name} in {width}");
+
+                    let longest_end = (0..name.len())
+                        .map(|cut| match cut {
+                            0 => name.to_owned(),
+                            _ => format!("{ELLIPSIS}{}", &name[cut..]),
+                        })
+                        .find(|end| fits(end));
+                    let shown = fit_end(painter, name, STYLE, width);
+                    let shown = shown.map(|galley| galley.text().to_owned());
+                    assert_eq!(shown, longest_end, "the end of {name} in {width}");
                 }
             }
         });

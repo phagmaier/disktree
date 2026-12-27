@@ -12,6 +12,8 @@ One Rust codebase covers the scanner and the interface, so scan results need no 
 
 - Block edges are within 1 px and fills are identical, in the home and whole-disk views.
 - Archivo's weights come from the variable font. Text sits within 1 px, and its ink is within 10% of the prototype's using a glyph coverage gamma of 0.85. egui's dark default is about 20% too heavy at small sizes.
-- Zooming in fullscreen at 1920×1080 on `nix-desktop` ran at 59.9 fps over 40 zooms. Repeat with `cargo run --release --example zoom_frames` in the development shell, then make the window fullscreen.
+- Zooming in fullscreen at 1920×1080 on `nix-desktop` ran at 59.9 fps over 40 zooms. Repeat with `cargo run --release --example zoom_frames` in the development shell.
+
+**Real data (DT-005, 2026-12-26).** Laying out text is the main cost of a frame, so names outside the map are skipped and a moving frame spends at most 3 ms on names that weren't showing yet. Labels must not get their own clip area, because each one becomes a separate draw call. With `nix-desktop`'s own scan, 40 zooms at 1920×1080 then ran at 59.9 fps with 10 of 998 frames over 20 ms (worst 34 ms), down from 28 of 962 (worst 67 ms). Most of the rest are the first frame of a zoom, when names already showing are shortened again.
 
 egui can't switch on OpenType features, but Archivo's default digits already share a width.

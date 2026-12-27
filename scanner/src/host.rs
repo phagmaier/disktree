@@ -144,7 +144,7 @@ impl Listing {
             if name == c"." || name == c".." {
                 continue;
             }
-            let wanted = StatxFlags::TYPE | StatxFlags::BLOCKS;
+            let wanted = StatxFlags::TYPE | StatxFlags::BLOCKS | StatxFlags::SIZE;
             let found = match statx(&folder, name, AtFlags::SYMLINK_NOFOLLOW, wanted) {
                 Err(Errno::NOENT) => continue,
                 found => found?,
@@ -166,6 +166,11 @@ impl Listing {
                     inode,
                     address: None,
                     bytes: found.stx_blocks * 512,
+                }
+                .encode(&mut self.records);
+                Record::Length {
+                    inode,
+                    bytes: found.stx_size,
                 }
                 .encode(&mut self.records);
             } else if depth < DEEPEST_BOOT_FOLDER {

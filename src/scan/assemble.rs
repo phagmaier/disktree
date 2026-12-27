@@ -16,6 +16,7 @@ pub type Leaves = Vec<Option<Arc<[u8]>>>;
 struct File<'a> {
     inode: u64,
     bytes: u64,
+    listed: u64,
     name: Option<Name<'a>>,
 }
 
@@ -110,7 +111,8 @@ pub fn assemble(plan: &[Subvolume], leaves: &Leaves) -> Items {
                     None => (NO_PARENT, b"".as_slice()),
                 }
             };
-            items.add(parent, &printable(text), file.bytes);
+            let item = items.add(parent, &printable(text), file.bytes);
+            items.set_listed(item, file.listed);
         }
     }
     items
@@ -154,14 +156,18 @@ fn files<'a>(
     let mut files = vec![File {
         inode: ROOT_FOLDER,
         bytes: 0,
+        listed: 0,
         name: None,
     }];
     for record in read(subvolume, leaves) {
-        let (Record::Name { inode, .. } | Record::Extent { inode, .. }) = record;
+        let (Record::Name { inode, .. }
+        | Record::Extent { inode, .. }
+        | Record::Length { inode, .. }) = record;
         if files.last().is_none_or(|file| file.inode != inode) {
             files.push(File {
                 inode,
                 bytes: 0,
+                listed: 0,
                 name: None,
             });
         }
@@ -188,6 +194,7 @@ fn files<'a>(
                     file.bytes = file.bytes.saturating_add(bytes);
                 }
             }
+            Record::Length { bytes, .. } => file.listed = bytes,
         }
     }
     files
