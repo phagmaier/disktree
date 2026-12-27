@@ -35,7 +35,9 @@ const AMOUNT_WEIGHT: f32 = 800.0;
 const AMOUNT_SIZE_STEP: f32 = 0.5;
 const NEW_LABEL_TIME: Duration = Duration::from_millis(3);
 const NOTICEABLE_SIDE: f32 = 12.0;
-const LEAST_OUTLINE: f32 = 8.0;
+const LEAST_OUTLINE: f32 = 10.0;
+const SELECTION_WIDTH: f32 = 3.0;
+const INNER_EDGE: f32 = 2.0;
 const LEAST_TOLD_CHANGE: u64 = 50_000_000;
 const TIP_NAME: TextStyle = TextStyle::new(14.0, 700.0);
 const TIP_BODY: TextStyle = TextStyle::new(13.0, 400.0);
@@ -316,16 +318,25 @@ impl Map {
             .hovered
             .or(self.pointed.map(|pointed| pointed.node))
             .or(listed.focused);
-        for (node, color, width) in [(pointed, INK, 2.0), (self.selected, RED, 3.0)] {
-            if let Some(rect) = node.and_then(|node| self.outline(tree, node)) {
-                let rect = rect
-                    .translate(origin.to_vec2())
-                    .round_to_pixels(painter.pixels_per_point());
-                painter.rect_stroke(rect, 0.0, Stroke::new(width, color), StrokeKind::Inside);
-            }
+        let outline = |node| {
+            self.outline(tree, node).map(|rect| {
+                rect.translate(origin.to_vec2())
+                    .round_to_pixels(painter.pixels_per_point())
+            })
+        };
+        if let Some(rect) = pointed.and_then(outline) {
+            painter.rect_stroke(rect, 0.0, Stroke::new(2.0, INK), StrokeKind::Inside);
+        }
+        let selected = self.selected.and_then(outline);
+        if let Some(rect) = selected {
+            let edge = Stroke::new(SELECTION_WIDTH, RED);
+            painter.rect_stroke(rect, 0.0, edge, StrokeKind::Inside);
+            let inside = rect.shrink(SELECTION_WIDTH);
+            let dark = Stroke::new(INNER_EDGE, TILE_INK);
+            painter.rect_stroke(inside, 0.0, dark, StrokeKind::Inside);
         }
         if let Some(pointed) = self.pointed {
-            self.show_tip(&painter, tree, changes, pointed);
+            self.show_tip(&painter, tree, changes, pointed, selected);
         }
     }
 
@@ -343,6 +354,7 @@ impl Map {
         tree: &Tree,
         changes: Option<&Changes>,
         pointed: Pointed,
+        selected: Option<Rect>,
     ) {
         let node = tree.node(pointed.node);
         let whole = tree.node(self.focus).bytes.max(1);
@@ -378,13 +390,23 @@ impl Map {
             .min(stage.right() - size.x - 4.0)
             .max(stage.left());
         let below = pointed.position.y + 18.0;
-        let top = if below + size.y > stage.bottom() {
-            (pointed.position.y - size.y - 10.0).max(stage.top())
-        } else {
-            below
-        };
-        let tip =
-            Rect::from_min_size(pos2(left, top), size).round_to_pixels(painter.pixels_per_point());
+        let above = (pointed.position.y - size.y - 10.0).max(stage.top());
+        let before = pointed.position.x - size.x - 16.0;
+        let tip = [left, before]
+            .into_iter()
+            .flat_map(|x| [below, above].map(|y| Rect::from_min_size(pos2(x, y), size)))
+            .find(|tip| {
+                stage.contains_rect(*tip) && selected.is_none_or(|rect| !rect.intersects(*tip))
+            })
+            .unwrap_or_else(|| {
+                let top = if below + size.y > stage.bottom() {
+                    above
+                } else {
+                    below
+                };
+                Rect::from_min_size(pos2(left, top), size)
+            })
+            .round_to_pixels(painter.pixels_per_point());
         painter.rect(tip, 0.0, DEEP, Stroke::new(1.0, LINE), StrokeKind::Inside);
         painter.rect_filled(tip.with_max_y(tip.top() + TIP_RULE), 0.0, INK);
         let mut y = tip.top() + TIP_RULE + TIP_PADDING.y;
@@ -460,7 +482,7 @@ impl Block<'_> {
         }
         let height = if frame.cell.open {
             FOLDER_LABEL_HEIGHT
-        } else if self.rect.width() < 34.0 || self.rect.height() < 15.0 {
+        } else if self.rect.width() < 34.0 || self.rect.height() < 24.0 {
             return false;
         } else {
             self.rect.height().min(BLOCK_LABEL_HEIGHT)
@@ -508,14 +530,18 @@ impl Block<'_> {
             self.fill(self.painter, marker, self.color(LINE), Stroke::NONE);
             left += 15.0;
         }
-        let mut right = max.x - 9.0;
+        let right = max.x - 9.0;
+        let fit = |room| text::fit_name(self.painter, self.name, FOLDER_NAME, room);
         if self.rect.width() > 120.0 {
             let amount = text::measure(self.painter, &format::size(self.node.bytes), FOLDER_SIZE);
-            let width = amount.size().x;
-            self.write(self.painter, right - width, baseline, amount, MID);
-            right -= width + 10.0;
+            let x = right - amount.size().x;
+            if let Some(name) = fit(x - left - 10.0) {
+                self.write(self.painter, left, baseline, name, INK);
+                self.write(self.painter, x, baseline, amount, MID);
+                return;
+            }
         }
-        if let Some(name) = text::fit(self.painter, self.name, FOLDER_NAME, right - left) {
+        if let Some(name) = fit(right - left) {
             self.write(self.painter, left, baseline, name, INK);
         }
     }
@@ -533,14 +559,13 @@ impl Block<'_> {
             TILE_INK
         };
         let backing = self.has_stripes().then(|| kind_color(self.node.kind));
-        let padding = if width > 70.0 && height > 44.0 {
+        let padding = if width > 70.0 && height >= 54.0 {
             10.0
         } else {
-            6.0
+            7.0
         };
         let room = width - padding * 2.0;
         let left = self.rect.left() + padding;
-        let amount = format::size(self.node.bytes);
         let write = |galley: Arc<Galley>, x, baseline, size: f32| {
             if let Some(backing) = backing {
                 let behind = Rect::from_min_size(
@@ -552,40 +577,46 @@ impl Block<'_> {
             self.write(painter, x, baseline, galley, color);
         };
 
-        if height < 54.0 {
-            let baseline = self.rect.center().y + 4.5;
-            let Some(name) = text::fit(painter, self.name, SHORT_NAME, room) else {
+        if height < 46.0 || room < 44.0 {
+            let Some(name) = text::fit_name(painter, self.name, SHORT_NAME, room) else {
                 return;
             };
-            let name_width = name.size().x;
+            let baseline = self.rect.center().y + 4.5;
+            let remaining = room - name.size().x - 10.0;
             write(name, left, baseline, 12.5);
-            let amount = text::measure(painter, &amount, SHORT_SIZE);
-            let amount_width = amount.size().x;
-            if name_width + amount_width + 10.0 < room {
-                let x = self.rect.right() - padding - amount_width;
-                write(amount, x, baseline, 12.5);
+            if remaining >= 36.0 {
+                let amount = text::measure(painter, &format::size(self.node.bytes), SHORT_SIZE);
+                if amount.size().x <= remaining {
+                    let x = self.rect.right() - padding - amount.size().x;
+                    write(amount, x, baseline, 12.5);
+                }
             }
             return;
         }
 
+        let Some(name) = text::fit_name(painter, self.name, BLOCK_NAME, room) else {
+            return;
+        };
         let top = self.rect.top() + padding;
-        if let Some(name) = text::fit(painter, self.name, BLOCK_NAME, room) {
-            write(name, left, top + 11.0, 13.5);
+        write(name, left, top + 11.0, 13.5);
+
+        let amount = format::size(self.node.bytes);
+        let max_size = (height - padding * 2.0 - 17.0).min(38.0);
+        let mut size = ((width * height).sqrt() / 6.5).clamp(14.0, max_size);
+        let mut label = text::measure(painter, &amount, amount_style(size));
+        if label.size().x > room {
+            size = (size * room / label.size().x).max(13.0);
+            label = text::measure(painter, &amount, amount_style(size));
         }
-        let mut size = ((width * height).sqrt() / 6.5).clamp(14.0, 38.0);
-        let natural = text::measure(painter, &amount, amount_style(size)).size().x;
-        if natural > room {
-            size = (size * room / natural).max(12.0);
+        if label.size().x > room {
+            return;
         }
-        let amount = text::measure(painter, &amount, amount_style(size));
-        if amount.size().x <= room && height > padding * 2.0 + 16.0 + size * 0.8 {
-            write(amount, left, top + 17.0 + size * 0.86, size * 0.9);
-        }
-        if self.is_listed
-            && height > padding * 2.0 + 48.0 + size
-            && let Some(note) = text::fit(painter, "In cleanup list", SHORT_SIZE, room)
-        {
-            write(note, left, self.rect.bottom() - padding - 2.0, 12.5);
+        write(label, left, top + 17.0 + size * 0.86, size * 0.9);
+        if self.is_listed && height > padding * 2.0 + 48.0 + size {
+            let note = text::measure(painter, "In cleanup list", SHORT_SIZE);
+            if note.size().x <= room {
+                write(note, left, self.rect.bottom() - padding - 2.0, 12.5);
+            }
         }
     }
 }

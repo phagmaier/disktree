@@ -81,18 +81,61 @@ pub fn fit(painter: &Painter, text: &str, style: TextStyle, width: f32) -> Optio
     if whole.size().x <= width {
         return Some(whole);
     }
-    let ends: Vec<_> = text.char_indices().map(|(end, _)| end).skip(2).collect();
-    let shorten = |end: usize| measure(painter, &format!("{}{ELLIPSIS}", &text[..end]), style);
-    let room = width - ellipsis_width(painter, style);
-    let likely = glyph_edges(&whole, text).map(|edges| {
-        let fits = |&end: &usize| edges[text[..end].chars().count()] <= room;
-        ends.partition_point(fits)
-    });
-    let fitting = boundary(ends.len(), likely, |position| {
-        shorten(ends[position]).size().x <= width
-    });
-    let longest = ends[..fitting].last()?;
-    Some(shorten(*longest))
+    fit_prefix(painter, &whole, style, width, 2, "")
+}
+
+pub fn fit_name(
+    painter: &Painter,
+    name: &str,
+    style: TextStyle,
+    width: f32,
+) -> Option<Arc<Galley>> {
+    let whole = measure(painter, name, style);
+    if whole.size().x <= width {
+        return Some(whole);
+    }
+    let minimum = 4;
+    if let Some((stem, extension)) = name.rsplit_once('.')
+        && !stem.is_empty()
+        && extension.chars().all(char::is_alphanumeric)
+        && extension.chars().any(char::is_alphabetic)
+        && let Some(label) = fit_prefix(painter, &whole, style, width, minimum, &name[stem.len()..])
+    {
+        return Some(label);
+    }
+    fit_prefix(painter, &whole, style, width, minimum, "")
+}
+
+fn fit_prefix(
+    painter: &Painter,
+    whole: &Galley,
+    style: TextStyle,
+    width: f32,
+    minimum: usize,
+    suffix: &str,
+) -> Option<Arc<Galley>> {
+    let text = whole.text();
+    let stem = &text[..text.len() - suffix.len()];
+    let ends: Vec<_> = stem.char_indices().skip(minimum).map(|(i, _)| i).collect();
+    if ends.is_empty() {
+        return None;
+    }
+    let shorten = |i: usize| {
+        let start = &stem[..ends[i]];
+        measure(painter, &format!("{start}{ELLIPSIS}{suffix}"), style)
+    };
+    let room = width
+        - measure(painter, &format!("{ELLIPSIS}{suffix}"), style)
+            .size()
+            .x;
+    let likely = match &whole.rows[..] {
+        [row] if row.glyphs.len() == text.chars().count() => {
+            Some(row.glyphs[minimum..minimum + ends.len()].partition_point(|g| g.pos.x <= room))
+        }
+        _ => None,
+    };
+    let fitting = boundary(ends.len(), likely, |i| shorten(i).size().x <= width);
+    fitting.checked_sub(1).map(shorten)
 }
 
 pub fn fit_end(painter: &Painter, text: &str, style: TextStyle, width: f32) -> Option<Arc<Galley>> {
@@ -110,23 +153,6 @@ pub fn fit_end(painter: &Painter, text: &str, style: TextStyle, width: f32) -> O
         shorten(starts[position]).size().x > width
     });
     starts.get(too_wide).map(|&start| shorten(start))
-}
-
-fn ellipsis_width(painter: &Painter, style: TextStyle) -> f32 {
-    measure(painter, &ELLIPSIS.to_string(), style).size().x
-}
-
-fn glyph_edges(whole: &Galley, text: &str) -> Option<Vec<f32>> {
-    let [row] = &whole.rows[..] else {
-        return None;
-    };
-    let edges: Vec<_> = row
-        .glyphs
-        .iter()
-        .map(|glyph| glyph.pos.x)
-        .chain([row.size.x])
-        .collect();
-    (edges.len() == text.chars().count() + 1).then_some(edges)
 }
 
 fn boundary(count: usize, likely: Option<usize>, holds: impl Fn(usize) -> bool) -> usize {
@@ -202,6 +228,29 @@ mod tests {
     use super::*;
 
     const STYLE: TextStyle = TextStyle::new(13.5, 600.0);
+
+    #[test]
+    fn tile_names_keep_extensions_and_skip_unhelpful_fragments() {
+        let ctx = Context::default();
+        install_font(&ctx);
+        let output = ctx.run_ui(RawInput::default(), |ui| {
+            let painter = ui.painter();
+            for (name, expected) in [
+                ("météo-2026-recording.mkv", "météo….mkv"),
+                ("nixos-27.05.iso", "nixos….iso"),
+                ("media-archive.mp4", "medi…"),
+                (".config", ".con…"),
+                ("go", "go"),
+            ] {
+                let width = measure(painter, expected, STYLE).size().x;
+                let shown = fit_name(painter, name, STYLE, width).unwrap();
+                assert_eq!(shown.text(), expected);
+            }
+            let narrow = measure(painter, "me…", STYLE).size().x;
+            assert!(fit_name(painter, "media-archive.mp4", STYLE, narrow).is_none());
+        });
+        output.drop_without_applying_deltas();
+    }
 
     #[test]
     fn a_name_is_shortened_to_the_longest_start_or_end_that_fits() {

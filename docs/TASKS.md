@@ -4,19 +4,14 @@ Spec: [SPEC.md](SPEC.md)
 
 ## Status
 
-- Next: DT-013
-- Last done: DT-012. Reviewed `74086925979aac5e5d55c05854e3bb711eab01a6..0c6b1fe26201301fcd4a1154fdaea2334a8a30ab`, plus the scanner from `128a2af3954637e43e5c07f4364c0e8fbad94c0f` through the same tip.
+- Next: DT-014
+- Last done: DT-013.
 - At the user's next cleanup, if they remove generations twice within five minutes, check that the second removal asks for the password again. Don't remove generations just to test this.
 - To try a real scan without installing the module, build with `cargo build --release --workspace --bins --examples` and pass `scanner/run-with-access.sh` to the `scan_report`, `zoom_frames` or `launch_time` example. These add to the saved scans in `~/.local/state/disktree` unless `XDG_STATE_HOME` points elsewhere. The module's own check is `nix build .#checks.x86_64-linux.module`.
 
 ## M3.5 — Refine the native UI
 
 Keep Blocks and Graphite. The revised spec takes precedence over the HTML prototype. Use `App::sample` and `fixtures/sample.json` for visual work. For cleanup use temporary homes and the fake Nix machine in `tests/review.rs`, never real files, generations or garbage collection.
-
-- [ ] DT-013 — Visual polish
-  - Spec: Look and layout, Acceptance. Files: `src/map.rs`, `src/text.rs`, `src/theme.rs`, `src/stripes.rs`, `src/panel.rs`.
-  - Red selection alone blends into the category fills. Add a contrasting inner edge and a selected-row marker distinct from hover and focus. Soften the palette and stripes, drop redundant row rules and scale labels from name and size down to no text rather than tiny fragments.
-  - Check: measure selection contrast on every kind in a native capture, including striped and hollow examples. Try long filenames with extensions, small tiles and a hovered row different from the selected one. Check `tests/navigation.rs`, the text fitting tests and `tests/prototype_match.rs` for unchanged map geometry.
 
 - [ ] DT-014 — Layout and density
   - Spec: Look and layout, Acceptance. Files: `src/app.rs`, `src/app/cleaning.rs`, `src/format.rs`, `src/panel.rs`, `src/path_bar.rs`.

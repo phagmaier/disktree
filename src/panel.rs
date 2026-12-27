@@ -816,8 +816,12 @@ fn show_row(ui: &Ui, row: &Row, share: f32, is_selected: bool, area: Rect) -> Re
         painter.multiply_opacity(REMOVED_OPACITY);
     }
     let painter = &painter;
-    if is_button && response.hovered() || is_selected {
+    if is_button && response.hovered() {
         painter.rect_filled(area, 0.0, HOVER);
+    }
+    if is_selected {
+        let marker = area.shrink(4.0);
+        painter.rect_filled(marker.with_max_x(marker.left() + 4.0), 0.0, RED);
     }
     let content = area.shrink2(vec2(SIDE, 0.0));
     let first = STRONG.baseline_in_line(area.top() + ROW_PADDING, LINE_HEIGHT);
@@ -825,7 +829,7 @@ fn show_row(ui: &Ui, row: &Row, share: f32, is_selected: bool, area: Rect) -> Re
     let room = content.width() - amount.size().x - COLUMN_GAP;
     let amount_left = content.right() - amount.size().x;
     text::draw(painter, amount_left, first, amount, INK);
-    if let Some(name) = text::fit(painter, &row.name, STRONG, room) {
+    if let Some(name) = text::fit_name(painter, &row.name, STRONG, room) {
         let width = name.size().x;
         text::draw(painter, content.left(), first, name, INK);
         if row.is_removed {
@@ -857,9 +861,7 @@ fn show_row(ui: &Ui, row: &Row, share: f32, is_selected: bool, area: Rect) -> Re
         Caption::Generation(caption) => write_caption(caption),
     }
 
-    let rule = content.with_min_y(content.bottom() - 1.0);
-    painter.rect_filled(rule, 0.0, LINE);
-    let bar_bottom = rule.top() - ROW_PADDING;
+    let bar_bottom = content.bottom() - ROW_PADDING;
     let bar = Rect::from_x_y_ranges(
         content.x_range(),
         bar_bottom - SHARE_BAR_HEIGHT..=bar_bottom,

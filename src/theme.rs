@@ -16,7 +16,7 @@ pub const HOLD: Color32 = Color32::from_rgb(0x5c, 0x24, 0x20);
 pub const ON_HOLD: Color32 = Color32::WHITE;
 pub const TILE_INK: Color32 = Color32::from_rgb(0x12, 0x12, 0x14);
 pub const STRIPE_RGB: [u8; 3] = [0x12, 0x12, 0x14];
-pub const STRIPE_OPACITY: f32 = 0.26;
+pub const STRIPE_OPACITY: f32 = 0.16;
 
 pub const LEGEND: [(Kind, &str); 5] = [
     (Kind::Nix, "Nix"),
@@ -28,11 +28,11 @@ pub const LEGEND: [(Kind, &str); 5] = [
 
 pub fn kind_color(kind: Kind) -> Color32 {
     match kind {
-        Kind::Nix => Color32::from_rgb(0x5b, 0x8f, 0xe6),
-        Kind::Apps => Color32::from_rgb(0xd0, 0x8a, 0x2a),
-        Kind::Projects => Color32::from_rgb(0x1f, 0x8f, 0x63),
-        Kind::Media => Color32::from_rgb(0xc4, 0x5f, 0xa8),
-        Kind::System => Color32::from_rgb(0x85, 0x83, 0x8a),
-        Kind::Mixed => Color32::from_rgb(0x3a, 0x3a, 0x3f),
+        Kind::Nix => Color32::from_rgb(0x70, 0x99, 0xda),
+        Kind::Apps => Color32::from_rgb(0xcd, 0x95, 0x4f),
+        Kind::Projects => Color32::from_rgb(0x46, 0x9d, 0x78),
+        Kind::Media => Color32::from_rgb(0xc0, 0x76, 0xaa),
+        Kind::System => Color32::from_rgb(0x90, 0x8e, 0x94),
+        Kind::Mixed => Color32::from_rgb(0x3e, 0x3e, 0x42),
     }
 }

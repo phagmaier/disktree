@@ -4,7 +4,7 @@ use eframe::egui::{
 
 use crate::theme::{MID, STRIPE_OPACITY, STRIPE_RGB};
 
-const TILE_SIDE: usize = 9;
+const TILE_SIDE: usize = 11;
 const TILE_LINE_WIDTH: f32 = 1.6;
 const SWATCH_SIDE: usize = 10;
 const SWATCH_LINE_WIDTH: f32 = 2.0;

@@ -371,6 +371,39 @@ fn clicking_a_listed_item_selects_it() {
 }
 
 #[test]
+fn hovering_another_row_keeps_the_selection_and_keyboard_focus_visible() {
+    let mut session = Session::open();
+    for _ in 0..=STOPS_BEFORE_ROWS {
+        session.press(Key::Tab);
+    }
+    session.press(Key::Enter);
+    let selected = session.position_of("11.8 GB").center();
+    let hovered = session.position_of("Hollow Knight Silksong").center();
+    session.send(vec![Event::PointerMoved(hovered)]);
+    session.settle();
+
+    let focus = session.outlines(INK);
+    assert!(focus.iter().any(|rect| rect.contains(selected)));
+    let other = session.block_label("Hollow Knight Silksong");
+    assert!(focus.iter().any(|rect| rect.contains(other)));
+    assert!(
+        session
+            .outlines(RED)
+            .iter()
+            .any(|rect| rect.contains(HADES_FILE))
+    );
+    let marker = session.shapes.iter().find_map(|shape| match &shape.shape {
+        Shape::Rect(rect) if rect.fill == RED && rect.rect.height() > rect.rect.width() => {
+            Some(rect.rect)
+        }
+        _ => None,
+    });
+    let marker = marker.expect("red left edge on the selected row");
+    assert!(marker.right() < selected.x && marker.y_range().contains(selected.y));
+    assert!(!marker.y_range().contains(hovered.y));
+}
+
+#[test]
 fn the_outline_follows_the_pointer_over_a_focused_row() {
     let mut session = Session::open();
     for _ in 0..STOPS_BEFORE_ROWS + 5 {
