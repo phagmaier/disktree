@@ -4,8 +4,8 @@ Spec: [SPEC.md](SPEC.md)
 
 ## Status
 
-- Next: DT-021.
-- Last done: DT-020. DT-018 reviewed `485debe`..`31b0cdb`; review M4 from the commit completing DT-018.
+- Next: DT-022.
+- Last done: DT-021. It reviewed `afb61aa`..`1860a6c` and found no defects.
 - `fixtures/hermes-colors.toml` is a copy of the published theme. If Hermes changes its palette, update the copy and the built-in values together.
 - At the user's next cleanup, if they remove generations twice within five minutes, check that the second removal asks for the password again. Don't remove generations just to test this.
 - To try a real scan without installing the module, build with `cargo build --release --workspace --bins --examples` and pass `scanner/run-with-access.sh` to the `scan_report`, `zoom_frames` or `launch_time` example. These add to the saved scans in `~/.local/state/disktree` unless `XDG_STATE_HOME` points elsewhere. The module's own check is `nix build .#checks.x86_64-linux.module`.
@@ -15,13 +15,9 @@ Spec: [SPEC.md](SPEC.md)
 
 Goal: this is the only disktree on both machines. Spec: Packaging, Look and layout, Acceptance. Hermes is `~/Hermes`; read its `AGENTS.md` before editing it.
 
-### DT-021 — Review M4 before installing it
-
-Review from the commit completing DT-018. The risk across tasks is a theme or packaging change that hides destructive or selected states, or that alters the scanner's access.
-
 ### DT-022 — Swap in Hermes on `nix-desktop`
 
-Needs: the user's approval to push this repository, because Hermes takes it from GitHub. Depends on DT-021.
+The user approved pushing this repository on 2026-12-27.
 
 - Add the flake input, enable `programs.disktree` for both hosts and drop `disktree` from `home/phagmaier/apps.nix`. Follow Hermes's verification and activation rules.
 - Only one `disktree` is on PATH and in the launcher, with its icon. The installed scanner completes a full scan.
@@ -29,6 +25,6 @@ Needs: the user's approval to push this repository, because Hermes takes it from
 
 ### DT-023 — Swap on `nix-laptop`
 
-Blocked: ask the user before activating there, as Hermes requires. Depends on DT-022.
+The user approved activating there on 2026-12-27. Depends on DT-022.
 
 - The same checks pass, except the desktop's timings. Then retire this list.
