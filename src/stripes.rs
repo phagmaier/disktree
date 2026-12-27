@@ -2,7 +2,7 @@ use eframe::egui::{
     Color32, ColorImage, Context, Mesh, Painter, Pos2, Rect, Shape, TextureHandle, TextureOptions,
 };
 
-use crate::theme::{MID, STRIPE_OPACITY, STRIPE_RGB};
+use crate::theme::{self, STRIPE_OPACITY, STRIPE_RGB};
 
 const TILE_SIDE: usize = 11;
 const TILE_LINE_WIDTH: f32 = 1.6;
@@ -23,7 +23,7 @@ impl Stripes {
             let nearest = distance.min(TILE_SIDE as f32 - distance);
             nearest / std::f32::consts::SQRT_2 < TILE_LINE_WIDTH / 2.0
         });
-        let [red, green, blue, _] = MID.to_array();
+        let [red, green, blue, _] = theme::palette(ctx).mid.to_array();
         let swatch = stripe_image(SWATCH_SIDE, [red, green, blue], 1.0, |x, y| {
             ((x + y) / std::f32::consts::SQRT_2).rem_euclid(SWATCH_PERIOD) < SWATCH_LINE_WIDTH
         });

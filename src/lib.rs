@@ -21,7 +21,7 @@ pub mod scan;
 mod stripes;
 mod tabs;
 mod text;
-mod theme;
+pub mod theme;
 mod transition;
 pub mod tree;
 

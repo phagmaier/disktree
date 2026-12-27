@@ -10,7 +10,7 @@ use crate::{
     button::Button,
     panel::style_scroll_bar,
     text::{self, TextStyle},
-    theme::{HOVER, INK, MID, RED, SURFACE},
+    theme,
     tree::{NodeId, Tree},
 };
 
@@ -64,6 +64,7 @@ impl Search {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, tree: &Tree) -> SearchAction {
+        let palette = theme::palette(ui.ctx());
         let pressed = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
         if pressed(Key::Escape) {
             return SearchAction::Cancel;
@@ -82,7 +83,7 @@ impl Search {
             title.baseline_in_line(top, 36.0),
             "Search this scan",
             title,
-            INK,
+            palette.ink,
         );
         let cancel = Button::new(Id::unique("cancel search"), "Cancel");
         let x = left + width - cancel.size(ui.painter()).x;
@@ -92,19 +93,23 @@ impl Search {
         let field = Rect::from_min_size(pos2(left, top + 52.0), vec2(width, 44.0));
         let id = Id::unique("search query");
         ui.memory_mut(|memory| memory.request_focus(id));
-        ui.painter().rect_filled(field, 0.0, SURFACE);
+        ui.painter().rect_filled(field, 0.0, palette.surface);
         let edit = TextEdit::singleline(&mut self.query)
             .id(id)
             .font(FontId::proportional(17.0))
             .min_size(vec2(0.0, field.height()))
             .align(eframe::egui::Align2::LEFT_CENTER)
-            .text_color(INK)
+            .text_color(palette.ink)
             .frame(Frame::NONE)
             .desired_width(f32::INFINITY)
             .hint_text("File, folder or Nix package name");
         let response = ui.put(field.shrink2(vec2(12.0, 0.0)), edit);
-        ui.painter()
-            .rect_stroke(field, 0.0, Stroke::new(2.0, INK), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            field,
+            0.0,
+            Stroke::new(2.0, palette.ink),
+            StrokeKind::Inside,
+        );
         if response.changed() {
             self.restart();
             self.needle = self.query.to_lowercase();
@@ -131,7 +136,7 @@ impl Search {
             }
         };
         let baseline = BODY.baseline_in_line(field.bottom() + 12.0, LINE_HEIGHT);
-        write(ui.painter(), left, baseline, &status, BODY, MID);
+        write(ui.painter(), left, baseline, &status, BODY, palette.mid);
         if count == 0 {
             return SearchAction::Continue;
         }
@@ -143,7 +148,7 @@ impl Search {
         let hint = text::measure(ui.painter(), hint, BODY);
         let x = left + width - hint.size().x;
         if x > left + 180.0 {
-            text::draw(ui.painter(), x, baseline, hint, MID);
+            text::draw(ui.painter(), x, baseline, hint, palette.mid);
         }
         let area = Rect::from_min_max(
             pos2(left, field.bottom() + 44.0),
@@ -188,6 +193,7 @@ impl Search {
 }
 
 fn result(ui: &mut Ui, tree: &Tree, node: NodeId, active: bool) -> bool {
+    let palette = theme::palette(ui.ctx());
     let path = tree.path(node);
     let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     let response = ui
@@ -196,22 +202,30 @@ fn result(ui: &mut Ui, tree: &Tree, node: NodeId, active: bool) -> bool {
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, active, &path));
     let painter = ui.painter();
     if response.hovered() || active {
-        painter.rect_filled(area, 0.0, if response.hovered() { HOVER } else { SURFACE });
+        painter.rect_filled(
+            area,
+            0.0,
+            if response.hovered() {
+                palette.hover
+            } else {
+                palette.surface
+            },
+        );
     }
     if active {
         let marker = area.shrink(4.0);
-        painter.rect_filled(marker.with_max_x(marker.left() + 4.0), 0.0, RED);
+        painter.rect_filled(marker.with_max_x(marker.left() + 4.0), 0.0, palette.red);
     }
     let content = area.shrink2(vec2(16.0, 7.0));
     if let Some(name) = text::fit_name(painter, tree.title(node), BODY_STRONG, content.width()) {
         let baseline = BODY_STRONG.baseline_in_line(content.top(), LINE_HEIGHT);
-        text::draw(painter, content.left(), baseline, name, INK);
+        text::draw(painter, content.left(), baseline, name, palette.ink);
     }
     let mut is_path_whole = false;
     if let Some(label) = text::fit_end(painter, &path, BODY, content.width()) {
         is_path_whole = label.text() == path;
         let baseline = BODY.baseline_in_line(content.bottom() - LINE_HEIGHT, LINE_HEIGHT);
-        text::draw(painter, content.left(), baseline, label, MID);
+        text::draw(painter, content.left(), baseline, label, palette.mid);
     }
     if is_path_whole {
         response.clicked()

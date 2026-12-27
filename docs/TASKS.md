@@ -4,8 +4,9 @@ Spec: [SPEC.md](SPEC.md)
 
 ## Status
 
-- Next: DT-019.
-- Last done: DT-018. It reviewed `485debe`..`31b0cdb`; review M4 from the commit completing DT-018.
+- Next: DT-020.
+- Last done: DT-019. DT-018 reviewed `485debe`..`31b0cdb`; review M4 from the commit completing DT-018.
+- `fixtures/hermes-colors.toml` is a copy of the published theme. If Hermes changes its palette, update the copy and the built-in values together.
 - At the user's next cleanup, if they remove generations twice within five minutes, check that the second removal asks for the password again. Don't remove generations just to test this.
 - To try a real scan without installing the module, build with `cargo build --release --workspace --bins --examples` and pass `scanner/run-with-access.sh` to the `scan_report`, `zoom_frames` or `launch_time` example. These add to the saved scans in `~/.local/state/disktree` unless `XDG_STATE_HOME` points elsewhere. The module's own check is `nix build .#checks.x86_64-linux.module`.
 - For visual work use `App::sample` and `fixtures/sample.json`, and measure native captures. Hyprland tiles the window, so make it floating to get a real 1440×900. It gets no frames on a hidden workspace. For cleanup use temporary homes and the fake Nix machine in `tests/review.rs`, never real files, generations or garbage collection.
@@ -13,14 +14,6 @@ Spec: [SPEC.md](SPEC.md)
 ## M4 — Replace the old app
 
 Goal: this is the only disktree on both machines. Spec: Packaging, Look and layout, Acceptance. Hermes is `~/Hermes`; read its `AGENTS.md` before editing it.
-
-### DT-019 — Follow the published Hermes theme
-
-Use the colours in `~/.local/state/hermes/theme/colors.toml` for surfaces, lines, text and red, with the built-in Graphite values as the fallback. Kind colours stay the app's own. Likely files: `src/theme.rs`, every module that draws, `src/stripes.rs`, `src/main.rs`.
-
-- A changed palette shows at launch and when the window regains focus, without losing the place or selection.
-- A missing, damaged, incomplete or light theme gives the whole built-in palette, never a mixture.
-- With the live theme, text meets 4.5:1 and the selection edge 3:1 against every kind.
 
 ### DT-020 — Icon and desktop entry
 

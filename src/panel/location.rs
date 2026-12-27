@@ -11,8 +11,7 @@ use eframe::egui::{Context, Id, Pos2, Rect, Role, Sense, Ui, WidgetInfo, accessk
 use super::{BODY, BUTTON_ABOVE, COLUMN_GAP, DETAIL_GAP, LINE_HEIGHT, SIDE};
 use crate::{
     button::{self, Button},
-    text,
-    theme::INK,
+    text, theme,
 };
 
 #[derive(Default)]
@@ -135,7 +134,7 @@ impl Actions {
                 first.x,
                 BODY.baseline_in_line(top, LINE_HEIGHT),
                 label,
-                INK,
+                theme::palette(ui.ctx()).ink,
             );
         }
     }

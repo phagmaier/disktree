@@ -5,7 +5,7 @@ use eframe::egui::{
 
 use crate::{
     text::{self, TextStyle},
-    theme::{HOVER, INK, LINE, MID},
+    theme,
 };
 
 pub const HEIGHT: f32 = 35.6;
@@ -36,6 +36,7 @@ impl<'a> Button<'a> {
     }
 
     pub fn show(&self, ui: &Ui, position: Pos2) -> bool {
+        let palette = theme::palette(ui.ctx());
         let area = Rect::from_min_size(position, self.size(ui.painter()));
         let sense = if self.is_enabled {
             Sense::click()
@@ -50,18 +51,22 @@ impl<'a> Button<'a> {
         let painter = ui.painter();
         if self.is_enabled && response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            painter.rect_filled(area, 0.0, HOVER);
+            painter.rect_filled(area, 0.0, palette.hover);
         }
         let edge = if response.has_focus() {
-            Stroke::new(2.0, INK)
+            Stroke::new(2.0, palette.ink)
         } else {
-            Stroke::new(1.0, LINE)
+            Stroke::new(1.0, palette.line)
         };
         painter.rect_stroke(area, 0.0, edge, StrokeKind::Inside);
         let top = area.center().y - LINE_HEIGHT / 2.0;
         let baseline = LABEL.baseline_in_line(top, LINE_HEIGHT);
         let label = text::measure(painter, self.label, LABEL);
-        let color = if self.is_enabled { INK } else { MID };
+        let color = if self.is_enabled {
+            palette.ink
+        } else {
+            palette.mid
+        };
         text::draw(painter, area.left() + PADDING, baseline, label, color);
         response.clicked()
     }

@@ -13,7 +13,7 @@ use crate::{
     nix::Plan,
     panel::style_scroll_bar,
     text::{self, TextStyle},
-    theme::{INK, LINE, MID, SURFACE},
+    theme,
 };
 
 const WIDEST: f32 = 920.0;
@@ -157,6 +157,7 @@ impl Review {
     }
 
     fn show_page(&mut self, ui: &mut Ui, view: &View, width: f32) -> Option<Choice> {
+        let palette = theme::palette(ui.ctx());
         let start = ui.cursor().min;
         let column = (width - SIDE * 2.0).min(WIDEST);
         let left = (start.x + (width - column) / 2.0).round();
@@ -176,12 +177,12 @@ impl Review {
             choice = Some(Choice::Back);
         }
         page.y += button::HEIGHT + 10.0;
-        page.line("Review cleanup", TITLE, INK, TITLE_HEIGHT);
+        page.line("Review cleanup", TITLE, palette.ink, TITLE_HEIGHT);
         page.paragraph(
             "Hold a button for 1.5 seconds to act. Release early or move away to cancel. \
              Moving to trash can be undone here. The other actions can't.",
             BODY,
-            MID,
+            palette.mid,
             LINE_HEIGHT,
         );
 
@@ -200,12 +201,12 @@ impl Review {
             Ok(_) if view.items.is_empty() && view.old_packages.is_none() => {
                 page.y += SECTION_GAP;
                 let text = "The cleanup list and the trash are empty.";
-                page.paragraph(text, BODY, INK, LINE_HEIGHT);
+                page.paragraph(text, BODY, palette.ink, LINE_HEIGHT);
             }
             Ok(_) => {}
             Err(reason) => {
                 page.y += SECTION_GAP;
-                page.paragraph(reason, BODY, INK, LINE_HEIGHT);
+                page.paragraph(reason, BODY, palette.ink, LINE_HEIGHT);
             }
         }
         if let Some(old_packages) = &view.old_packages {
@@ -218,13 +219,14 @@ impl Review {
     }
 
     fn show_items(&mut self, page: &mut Page, view: &View) -> Option<Choice> {
+        let palette = theme::palette(page.ui.ctx());
         page.heading("Move to trash", &view.total);
         page.paragraph(
             "You can undo this until you close the app or empty the trash. \
              No space is freed until the trash is emptied. \
              Folders that share data, such as pnpm packages, can free less than their size.",
             BODY,
-            MID,
+            palette.mid,
             LINE_HEIGHT,
         );
         let mut choice = None;
@@ -255,11 +257,12 @@ impl Review {
         view: &View,
         trash: &TrashContents,
     ) -> Option<Choice> {
+        let palette = theme::palette(page.ui.ctx());
         page.heading("Empty trash", &trash.amount);
         page.paragraph(
             "Permanent. These items can't be restored, including any you just moved here.",
             BODY,
-            MID,
+            palette.mid,
             LINE_HEIGHT,
         );
         for item in &trash.items {
@@ -279,17 +282,23 @@ impl Review {
         view: &View,
         OldPackages { plan, waiting }: &OldPackages,
     ) -> Option<Choice> {
+        let palette = theme::palette(page.ui.ctx());
         let plan = match plan {
             Ok(plan) => plan,
             Err(reason) => {
                 page.heading("Remove old Nix packages", "");
-                page.paragraph(reason, BODY, INK, LINE_HEIGHT);
+                page.paragraph(reason, BODY, palette.ink, LINE_HEIGHT);
                 return None;
             }
         };
         page.heading("Remove old Nix packages", &plan_amount(plan));
         if plan.is_empty() {
-            page.paragraph("There is nothing left to remove.", BODY, INK, LINE_HEIGHT);
+            page.paragraph(
+                "There is nothing left to remove.",
+                BODY,
+                palette.ink,
+                LINE_HEIGHT,
+            );
             return None;
         }
         let packages = counted(plan.packages, "package");
@@ -297,7 +306,7 @@ impl Review {
             page.paragraph(
                 "Permanent. A package needed again is downloaded or built again.",
                 BODY,
-                MID,
+                palette.mid,
                 LINE_HEIGHT,
             );
         } else {
@@ -306,7 +315,7 @@ impl Review {
                  generation. The boot menu lists it until the next rebuild, but it won't start. \
                  A package needed again is downloaded or built again.",
                 BODY,
-                MID,
+                palette.mid,
                 LINE_HEIGHT,
             );
             let generations = counted(plan.generations.len(), "generation");
@@ -399,6 +408,7 @@ struct ResultStrip {
 
 impl ResultStrip {
     fn measure(ui: &Ui, view: &View, area: Rect) -> Option<Self> {
+        let palette = theme::palette(ui.ctx());
         let Notice { text, left: kept } = view.notice;
         if text.is_empty() && view.undoable == 0 {
             return None;
@@ -430,7 +440,7 @@ impl ResultStrip {
         } else {
             column
         };
-        let parts = [(shown.as_str(), STRONG, INK)];
+        let parts = [(shown.as_str(), STRONG, palette.ink)];
         let text = text::paragraph(painter, &parts, text_width, LINE_HEIGHT, MOST_ROWS);
         let text_height = text.size().y;
         let height = if is_beside {
@@ -468,10 +478,11 @@ impl ResultStrip {
     }
 
     fn show(self, ui: &Ui, view: &View) -> Option<StripChoice> {
+        let palette = theme::palette(ui.ctx());
         let painter = ui.painter();
-        painter.rect_filled(self.area, 0.0, SURFACE);
+        painter.rect_filled(self.area, 0.0, palette.surface);
         let edge = self.area.with_max_y(self.area.top() + SECTION_RULE);
-        painter.rect_filled(edge, 0.0, INK);
+        painter.rect_filled(edge, 0.0, palette.ink);
         let baseline = STRONG.baseline_in_line(self.text_top, LINE_HEIGHT);
         let response = ui.interact(self.area, Id::unique("cleanup notice"), Sense::hover());
         response.widget_info(|| {
@@ -482,7 +493,7 @@ impl ResultStrip {
         });
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
-        text::draw(painter, self.left, baseline, self.text, INK);
+        text::draw(painter, self.left, baseline, self.text, palette.ink);
         let mut choice = None;
         if let Some(position) = self.reasons
             && reasons_button().show(ui, position)
@@ -527,7 +538,8 @@ impl Page<'_> {
     }
 
     fn lay_out(&self, text: &str, style: TextStyle, height: f32, width: f32) -> Arc<Galley> {
-        let parts = [(text, style, INK)];
+        let palette = theme::palette(self.ui.ctx());
+        let parts = [(text, style, palette.ink)];
         text::paragraph(self.ui.painter(), &parts, width, height, usize::MAX)
     }
 
@@ -548,28 +560,32 @@ impl Page<'_> {
     }
 
     fn group(&mut self, title: &str) {
+        let palette = theme::palette(self.ui.ctx());
         self.y += HOLD_GAP;
-        self.paragraph(title, STRONG, INK, LINE_HEIGHT);
+        self.paragraph(title, STRONG, palette.ink, LINE_HEIGHT);
     }
 
     fn unlisted(&mut self, count: usize) {
+        let palette = theme::palette(self.ui.ctx());
         if count > 0 {
             self.y += ROW_PADDING;
             let text = format!("And {count} more, which are removed too");
-            self.paragraph(&text, BODY, MID, LINE_HEIGHT);
+            self.paragraph(&text, BODY, palette.mid, LINE_HEIGHT);
         }
     }
 
     fn heading(&mut self, title: &str, amount: &str) {
+        let palette = theme::palette(self.ui.ctx());
         let painter = self.ui.painter();
         let amount = text::measure(painter, amount, HEADING);
         let baseline = HEADING.baseline_in_line(self.y, HEADING_HEIGHT);
         let left = self.right - amount.size().x;
-        text::draw(painter, left, baseline, amount, INK);
-        self.line(title, HEADING, INK, HEADING_HEIGHT);
+        text::draw(painter, left, baseline, amount, palette.ink);
+        self.line(title, HEADING, palette.ink, HEADING_HEIGHT);
     }
 
     fn section<T>(&mut self, show: impl FnOnce(&mut Self) -> T) -> T {
+        let palette = theme::palette(self.ui.ctx());
         self.y += SECTION_GAP;
         let top = self.y;
         let edges = (self.left, self.right);
@@ -583,13 +599,14 @@ impl Page<'_> {
         self.y += SECTION_BOTTOM;
         let block = Rect::from_min_max(pos2(self.left, top), pos2(self.right, self.y));
         let painter = self.ui.painter();
-        painter.set(background, Shape::rect_filled(block, 0.0, SURFACE));
+        painter.set(background, Shape::rect_filled(block, 0.0, palette.surface));
         let edge = block.with_max_y(top + SECTION_RULE);
-        painter.set(rule, Shape::rect_filled(edge, 0.0, INK));
+        painter.set(rule, Shape::rect_filled(edge, 0.0, palette.ink));
         shown
     }
 
     fn show_reasons(&mut self, reasons: &[(String, String)], is_wanted: bool) {
+        let palette = theme::palette(self.ui.ctx());
         if reasons.is_empty() {
             return;
         }
@@ -598,8 +615,8 @@ impl Page<'_> {
             page.heading("Problems with the last action", "");
             for (path, reason) in reasons {
                 page.y += 6.0;
-                page.paragraph(path, BODY, INK, LINE_HEIGHT);
-                page.paragraph(reason, SMALL, MID, SMALL_LINE_HEIGHT);
+                page.paragraph(path, BODY, palette.ink, LINE_HEIGHT);
+                page.paragraph(reason, SMALL, palette.mid, SMALL_LINE_HEIGHT);
             }
         });
         if is_wanted {
@@ -610,18 +627,19 @@ impl Page<'_> {
     }
 
     fn show_estimates(&mut self, estimates: &[(&str, String)]) {
+        let palette = theme::palette(self.ui.ctx());
         if estimates.is_empty() {
             return;
         }
         self.y += SECTION_GAP;
-        self.line("Estimated space", STRONG, INK, ESTIMATE_HEIGHT);
+        self.line("Estimated space", STRONG, palette.ink, ESTIMATE_HEIGHT);
         for (label, amount) in estimates {
             let painter = self.ui.painter();
             let spoken = format!("{label}: {amount}");
             let amount = text::measure(painter, amount, STRONG);
             let amount_left = self.right - amount.size().x;
             let width = amount_left - COLUMN_GAP - self.left;
-            let parts = [(*label, BODY, MID)];
+            let parts = [(*label, BODY, palette.mid)];
             let label_text = text::paragraph(painter, &parts, width, LINE_HEIGHT, MOST_ROWS);
             let top = self.y + (ESTIMATE_HEIGHT - LINE_HEIGHT) / 2.0;
             let height = label_text.size().y + ESTIMATE_HEIGHT - LINE_HEIGHT;
@@ -633,14 +651,15 @@ impl Page<'_> {
             response.widget_info(|| WidgetInfo::labeled(Role::Label, true, spoken.clone()));
             let painter = self.ui.painter();
             let baseline = STRONG.baseline_in_line(top, LINE_HEIGHT);
-            text::draw(painter, amount_left, baseline, amount, INK);
+            text::draw(painter, amount_left, baseline, amount, palette.ink);
             let baseline = BODY.baseline_in_line(top, LINE_HEIGHT);
-            text::draw(painter, self.left, baseline, label_text, MID);
+            text::draw(painter, self.left, baseline, label_text, palette.mid);
             self.y = row.bottom();
         }
     }
 
     fn item(&mut self, path: &str, amount: &str, note: &str, keep: Option<(&Item, bool)>) -> bool {
+        let palette = theme::palette(self.ui.ctx());
         let spoken = format!("Keep {path}");
         let keep = keep.map(|(item, is_busy)| Button {
             spoken: &spoken,
@@ -656,7 +675,7 @@ impl Page<'_> {
         let name = self.lay_out(path, STRONG, LINE_HEIGHT, width);
         let name_height = name.size().y;
         let note_text = (!note.is_empty()).then(|| {
-            let parts = [(note, SMALL, MID)];
+            let parts = [(note, SMALL, palette.mid)];
             text::paragraph(painter, &parts, width, SMALL_LINE_HEIGHT, MOST_ROWS)
         });
         let note_height = note_text.as_ref().map_or(0.0, |note| 2.0 + note.size().y);
@@ -672,13 +691,13 @@ impl Page<'_> {
         let painter = self.ui.painter();
         let top = row.top() + ROW_PADDING;
         let baseline = STRONG.baseline_in_line(top, LINE_HEIGHT);
-        text::draw(painter, self.left, baseline, name, INK);
-        text::draw(painter, amount_left, baseline, measured, INK);
+        text::draw(painter, self.left, baseline, name, palette.ink);
+        text::draw(painter, amount_left, baseline, measured, palette.ink);
         if let Some(note) = note_text {
             let baseline = SMALL.baseline_in_line(top + name_height + 2.0, SMALL_LINE_HEIGHT);
-            text::draw(painter, self.left, baseline, note, MID);
+            text::draw(painter, self.left, baseline, note, palette.mid);
         }
-        let rule = Stroke::new(1.0, LINE);
+        let rule = Stroke::new(1.0, palette.line);
         painter.hline(row.x_range(), row.bottom() - 0.5, rule);
         self.y = row.bottom();
         keep.zip(keep_size).is_some_and(|(keep, size)| {
@@ -688,6 +707,7 @@ impl Page<'_> {
     }
 
     fn hold(&mut self, button: &mut HoldButton, is_ready: bool, waiting: Option<&str>) -> bool {
+        let palette = theme::palette(self.ui.ctx());
         self.y += HOLD_GAP;
         let size = button.size(self.ui.painter());
         let size = vec2(size.x.min(self.right - self.left), size.y);
@@ -696,7 +716,7 @@ impl Page<'_> {
         self.y = area.bottom();
         if let Some(waiting) = waiting {
             self.y += 8.0;
-            self.paragraph(waiting, SMALL, MID, SMALL_LINE_HEIGHT);
+            self.paragraph(waiting, SMALL, palette.mid, SMALL_LINE_HEIGHT);
         }
         is_confirmed
     }

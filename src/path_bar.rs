@@ -6,7 +6,7 @@ use eframe::egui::{
 
 use crate::{
     text::{self, TextStyle},
-    theme::{INK, MID},
+    theme,
     tree::{NodeId, Tree},
 };
 
@@ -35,6 +35,7 @@ impl Crumb<'_> {
 }
 
 pub fn show(ui: &Ui, tree: &Tree, open: NodeId, bar: Rect) -> Option<NodeId> {
+    let palette = theme::palette(ui.ctx());
     let painter = ui.painter_at(bar.expand2([PADDING, 0.0].into()));
     let top = bar.center().y - LINE_HEIGHT / 2.0;
     let baseline = PARENT.baseline_in_line(top, LINE_HEIGHT);
@@ -45,7 +46,13 @@ pub fn show(ui: &Ui, tree: &Tree, open: NodeId, bar: Rect) -> Option<NodeId> {
         if position > 0 {
             let separator = text::measure(&painter, "/", SEPARATOR);
             let width = separator.size().x;
-            text::draw(&painter, x + SEPARATOR_MARGIN, baseline, separator, MID);
+            text::draw(
+                &painter,
+                x + SEPARATOR_MARGIN,
+                baseline,
+                separator,
+                palette.mid,
+            );
             x += width + SEPARATOR_MARGIN * 2.0;
         }
         let button = Rect::from_min_max(
@@ -56,13 +63,18 @@ pub fn show(ui: &Ui, tree: &Tree, open: NodeId, bar: Rect) -> Option<NodeId> {
         let response = ui.interact(button, id, Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, crumb.name));
         let color = if crumb.folder == open || response.hovered() {
-            INK
+            palette.ink
         } else {
-            MID
+            palette.mid
         };
         text::draw(&painter, x + PADDING, baseline, crumb.label, color);
         if response.has_focus() {
-            painter.rect_stroke(button, 0.0, Stroke::new(2.0, INK), StrokeKind::Inside);
+            painter.rect_stroke(
+                button,
+                0.0,
+                Stroke::new(2.0, palette.ink),
+                StrokeKind::Inside,
+            );
         }
         if response.clicked() {
             target = Some(crumb.folder);

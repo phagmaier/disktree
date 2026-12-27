@@ -1,7 +1,7 @@
 mod cleaning;
 mod search;
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use eframe::egui::{
     self, CentralPanel, Color32, Context, CursorIcon, Event, EventFilter, Id, Key, Modifiers,
@@ -30,7 +30,7 @@ use crate::{
     stripes::Stripes,
     tabs::{Places, Tab},
     text::{self, TextStyle},
-    theme::{self, BACKGROUND, HOVER, INK, LEGEND, LINE, MID, ON_RED, RED, SURFACE, kind_color},
+    theme::{self, LEGEND, Palette, kind_color},
     tree::{Items, Kind, NodeId, Tree},
 };
 
@@ -99,6 +99,7 @@ pub struct App {
     panel: Panel,
     map_share: f32,
     motion: Motion,
+    theme_file: Option<PathBuf>,
     stripes: Stripes,
     totals: Vec<KindTotal>,
     reclaimable: Reclaimable,
@@ -168,7 +169,7 @@ impl App {
         start_scan: Option<StartScan>,
     ) -> Self {
         ctx.set_theme(egui::Theme::Dark);
-        theme::style_popups_and_text_fields(ctx);
+        Palette::default().apply(ctx);
         text::install_font(ctx);
         let places = Places::new(&home.folder.to_string_lossy());
         let findings = Arc::new(findings);
@@ -195,6 +196,7 @@ impl App {
             panel: Panel::default(),
             map_share: 0.5,
             motion: Motion::default(),
+            theme_file: None,
             totals: Vec::new(),
             reclaimable: Reclaimable::default(),
         };
@@ -205,6 +207,24 @@ impl App {
 
     pub fn with_motion(self, motion: Motion) -> Self {
         Self { motion, ..self }
+    }
+
+    pub fn following_theme(mut self, ctx: &Context, file: PathBuf) -> Self {
+        self.theme_file = Some(file);
+        self.refresh_theme(ctx);
+        self
+    }
+
+    fn refresh_theme(&mut self, ctx: &Context) {
+        let Some(file) = &self.theme_file else {
+            return;
+        };
+        let palette = Palette::published_in(file);
+        if palette != theme::palette(ctx) {
+            palette.apply(ctx);
+            self.stripes = Stripes::new(ctx);
+            ctx.request_repaint();
+        }
     }
 
     fn count_kinds(&mut self) {
@@ -415,12 +435,14 @@ impl App {
     }
 
     pub fn draw(&mut self, ui: &mut Ui) {
+        let palette = theme::palette(ui.ctx());
         let now = ui.input(|input| input.time);
         self.take_updates(now);
         self.refresh_review(ui.ctx());
         let returned = |event: &Event| matches!(event, Event::WindowFocused(true));
         if ui.input(|input| input.events.iter().any(returned)) {
             self.motion.refresh();
+            self.refresh_theme(ui.ctx());
         }
         if self.overlay.is_none() {
             if let Some(id) = self.return_focus.take() {
@@ -469,7 +491,7 @@ impl App {
         ui.painter().hline(
             window.x_range(),
             header_bottom + 0.5,
-            Stroke::new(1.0, LINE),
+            Stroke::new(1.0, palette.line),
         );
         let body = window.with_min_y(header_bottom + 1.0);
         if self.is_reviewing() {
@@ -482,8 +504,11 @@ impl App {
             (column.shrink2(vec2(16.0, 0.0)), panel)
         } else {
             let panel_left = body.right() - PANEL_WIDTH;
-            ui.painter()
-                .vline(panel_left + 0.5, body.y_range(), Stroke::new(1.0, LINE));
+            ui.painter().vline(
+                panel_left + 0.5,
+                body.y_range(),
+                Stroke::new(1.0, palette.line),
+            );
             let panel = body.with_min_x(panel_left + 1.0);
             let inside = Rect::from_min_max(
                 pos2(body.left() + SIDE, body.top()),
@@ -558,6 +583,7 @@ impl App {
     }
 
     fn stacked_panes(&mut self, ui: &Ui, body: Rect) -> (Rect, Rect) {
+        let palette = theme::palette(ui.ctx());
         let available = (body.height() - DIVIDER_HEIGHT).max(1.0);
         let min = MIN_MAP_PANE.min(available * 0.4);
         let max = (available - MIN_LIST_PANE).max(min);
@@ -609,14 +635,14 @@ impl App {
         }
         let painter = ui.painter();
         let center = area.center();
-        painter.hline(area.x_range(), center.y, Stroke::new(1.0, LINE));
+        painter.hline(area.x_range(), center.y, Stroke::new(1.0, palette.line));
         let grip = Rect::from_center_size(center, vec2(52.0, 4.0));
-        painter.rect_filled(grip, 0.0, if active { INK } else { MID });
+        painter.rect_filled(grip, 0.0, if active { palette.ink } else { palette.mid });
         if response.has_focus() {
             painter.rect_stroke(
                 grip.expand(4.0),
                 0.0,
-                Stroke::new(2.0, INK),
+                Stroke::new(2.0, palette.ink),
                 StrokeKind::Inside,
             );
         }
@@ -624,6 +650,7 @@ impl App {
     }
 
     fn header(&mut self, ui: &mut Ui, window: Rect) -> (f32, bool) {
+        let palette = theme::palette(ui.ctx());
         let painter = ui.painter();
         let narrow = window.width() < NARROW_WINDOW;
         let side = if narrow { 16.0 } else { SIDE };
@@ -652,7 +679,7 @@ impl App {
                 baseline,
                 "Disk usage pending",
                 FREE_LABEL,
-                INK,
+                palette.ink,
             )
         } else {
             let amount = write(
@@ -661,9 +688,16 @@ impl App {
                 baseline,
                 &format::size(free),
                 free_style,
-                INK,
+                palette.ink,
             );
-            write(painter, amount + 8.0, baseline, "free", FREE_LABEL, INK)
+            write(
+                painter,
+                amount + 8.0,
+                baseline,
+                "free",
+                FREE_LABEL,
+                palette.ink,
+            )
         };
         if capacity > 0 {
             let used_label = format!("{} used", format::used_percent(used, capacity));
@@ -679,8 +713,8 @@ impl App {
             };
             let first = BODY_STRONG.baseline_in_line(bottom - 2.0 * LINE_HEIGHT, LINE_HEIGHT);
             let second = BODY.baseline_in_line(bottom - LINE_HEIGHT, LINE_HEIGHT);
-            text::draw(painter, x, first, percent, INK);
-            text::draw(painter, x, second, totals, MID);
+            text::draw(painter, x, first, percent, palette.ink);
+            text::draw(painter, x, second, totals, palette.mid);
             end = x + width;
         }
 
@@ -728,15 +762,15 @@ impl App {
             x,
             BODY.baseline_in_line(y, LINE_HEIGHT),
             status,
-            MID,
+            palette.mid,
         );
         if let Status::Scan(Progress::Scanning { share: Some(share) })
         | Status::Refreshing(Some(share)) = self.status
         {
             let track =
                 Rect::from_min_size(pos2(x, y + LINE_HEIGHT + 3.0), vec2(status_width, 2.0));
-            painter.rect_filled(track, 0.0, LINE);
-            painter.rect_filled(track.with_max_x(x + status_width * share), 0.0, INK);
+            painter.rect_filled(track, 0.0, palette.line);
+            painter.rect_filled(track.with_max_x(x + status_width * share), 0.0, palette.ink);
         }
         if requested
             && refresh.is_enabled
@@ -773,7 +807,7 @@ impl App {
                                     text::wrap(ui.painter(), paragraph, BODY, area.width() - 8.0);
                                 let (line, _) =
                                     ui.allocate_exact_size(galley.size(), Sense::hover());
-                                ui.painter().galley(line.min, galley, INK);
+                                ui.painter().galley(line.min, galley, palette.ink);
                             }
                         })
                         .content_size
@@ -805,7 +839,8 @@ impl App {
     }
 
     fn capacity_bar(&self, painter: &Painter, bar: Rect) {
-        painter.rect_filled(bar, 0.0, LINE);
+        let palette = theme::palette(painter.ctx());
+        painter.rect_filled(bar, 0.0, palette.line);
         if self.usage.capacity == 0 || bar.width() < 1.0 {
             return;
         }
@@ -817,7 +852,7 @@ impl App {
         };
         let free_start = bar.right() - free_width;
         if free_width > 0.0 {
-            painter.rect_filled(bar.with_min_x(free_start), 0.0, INK);
+            painter.rect_filled(bar.with_min_x(free_start), 0.0, palette.ink);
         }
         let shown = self.shown.tree.node(self.shown.tree.root()).bytes;
         let used_width = (self.usage.used as f32 * scale).min(free_start - bar.left());
@@ -836,6 +871,7 @@ impl App {
     }
 
     fn legend(&mut self, ui: &Ui, mut top: f32, left: f32, right: f32) -> f32 {
+        let palette = theme::palette(ui.ctx());
         let painter = ui.painter();
         let entries = self
             .totals
@@ -883,7 +919,11 @@ impl App {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if active || response.hovered() {
-                            let color = if active { kind_color(kind) } else { MID };
+                            let color = if active {
+                                kind_color(kind)
+                            } else {
+                                palette.mid
+                            };
                             painter.hline(
                                 x..=x + width,
                                 area.bottom() - 3.5,
@@ -894,7 +934,7 @@ impl App {
                             painter.rect_stroke(
                                 area,
                                 0.0,
-                                Stroke::new(2.0, INK),
+                                Stroke::new(2.0, palette.ink),
                                 StrokeKind::Inside,
                             );
                         }
@@ -906,13 +946,13 @@ impl App {
                 }
                 LegendMark::Stripes => self.stripes.draw_swatch(painter, swatch.round()),
                 LegendMark::Unread => {
-                    painter.rect_filled(swatch, 0.0, LINE);
+                    painter.rect_filled(swatch, 0.0, palette.line);
                 }
             }
             let baseline = LEGEND_LABEL.baseline_in_line(top, LEGEND_LINE);
             let amount_left = x + 17.0 + label.size().x + 5.0;
-            text::draw(painter, x + 17.0, baseline, label, MID);
-            text::draw(painter, amount_left, baseline, amount, INK);
+            text::draw(painter, x + 17.0, baseline, label, palette.mid);
+            text::draw(painter, amount_left, baseline, amount, palette.ink);
             x += width + 20.0;
         }
         top + LEGEND_LINE
@@ -920,6 +960,7 @@ impl App {
 }
 
 fn show_help(ui: &mut Ui) -> bool {
+    let palette = theme::palette(ui.ctx());
     let area = ui.max_rect().shrink(16.0);
     let width = area.width().min(460.0);
     let left = area.center().x - width / 2.0;
@@ -932,7 +973,7 @@ fn show_help(ui: &mut Ui) -> bool {
         title.baseline_in_line(top, 32.0),
         "Keyboard shortcuts",
         title,
-        INK,
+        palette.ink,
     );
     let mut y = top + 46.0;
     let key_width = 134.0;
@@ -946,12 +987,12 @@ fn show_help(ui: &mut Ui) -> bool {
         ("?", "Show keyboard shortcuts"),
         ("Escape", "Dismiss search or help, or go up"),
     ] {
-        painter.hline(left..=left + width, y, Stroke::new(1.0, LINE));
+        painter.hline(left..=left + width, y, Stroke::new(1.0, palette.line));
         let action = text::wrap(painter, action, BODY, width - key_width);
         let height = action.size().y.max(LINE_HEIGHT) + 14.0;
         let baseline = BODY.baseline_in_line(y + 7.0, LINE_HEIGHT);
-        write(painter, left, baseline, key, BODY_STRONG, INK);
-        text::draw(painter, left + key_width, baseline, action, MID);
+        write(painter, left, baseline, key, BODY_STRONG, palette.ink);
+        text::draw(painter, left + key_width, baseline, action, palette.mid);
         y += height;
     }
     let close = Button::new(Id::unique("close shortcuts"), "Close");
@@ -967,6 +1008,7 @@ fn show_review_button(
     area: Rect,
     label: Arc<egui::Galley>,
 ) -> bool {
+    let palette = theme::palette(ui.ctx());
     let is_enabled = !matches!(button, HeaderButton::Nothing);
     let sense = if is_enabled {
         Sense::click()
@@ -980,10 +1022,12 @@ fn show_review_button(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let (fill, edge, color) = match button {
-        HeaderButton::Nothing => (SURFACE, Stroke::NONE, MID),
-        HeaderButton::Trash(_) if is_hovered => (HOVER, Stroke::new(1.0, LINE), INK),
-        HeaderButton::Trash(_) => (SURFACE, Stroke::new(1.0, LINE), INK),
-        HeaderButton::Cleanup(_) => (RED, Stroke::NONE, ON_RED),
+        HeaderButton::Nothing => (palette.surface, Stroke::NONE, palette.mid),
+        HeaderButton::Trash(_) if is_hovered => {
+            (palette.hover, Stroke::new(1.0, palette.line), palette.ink)
+        }
+        HeaderButton::Trash(_) => (palette.surface, Stroke::new(1.0, palette.line), palette.ink),
+        HeaderButton::Cleanup(_) => (palette.red, Stroke::NONE, palette.on_red),
     };
     let painter = ui.painter();
     painter.rect(area, 0.0, fill, edge, StrokeKind::Inside);
@@ -996,7 +1040,7 @@ fn show_review_button(
         color,
     );
     if response.has_focus() {
-        let ring = Stroke::new(2.0, INK);
+        let ring = Stroke::new(2.0, palette.ink);
         painter.rect_stroke(area.expand(4.0), 0.0, ring, StrokeKind::Inside);
     }
     response.clicked()
@@ -1039,13 +1083,14 @@ fn write(
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let palette = theme::palette(ui.ctx());
         CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(BACKGROUND))
+            .frame(egui::Frame::NONE.fill(palette.background))
             .show(ui, |ui| self.draw(ui));
         self.panel.run_file_action(ui.ctx());
     }
 
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        BACKGROUND.to_normalized_gamma_f32()
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
     }
 }

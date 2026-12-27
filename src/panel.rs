@@ -23,7 +23,7 @@ use crate::{
     reclaim::{Group, Reclaim, Reclaimable, Section},
     tabs::{self, Tab},
     text::{self, TextStyle},
-    theme::{HOVER, INK, LINE, MID, RED, SURFACE, kind_color},
+    theme::{self, kind_color},
     tree::{Kind, NodeId, Tree, without_store_hash},
 };
 
@@ -251,6 +251,7 @@ impl Panel {
     }
 
     fn show_rows(&self, ui: &mut Ui, view: &View, width: f32) -> Reaction {
+        let palette = theme::palette(ui.ctx());
         let Listing {
             title,
             subtitle,
@@ -265,7 +266,7 @@ impl Panel {
         };
         let text_width = width - SIDE * 2.0;
         let paragraph = |ui: &Ui, text: &str, most_rows| {
-            let parts = [(text, BODY, MID)];
+            let parts = [(text, BODY, palette.mid)];
             text::paragraph(ui.painter(), &parts, text_width, LINE_HEIGHT, most_rows)
         };
         let is_empty = parts.iter().all(|part| part.rows.is_empty());
@@ -317,8 +318,8 @@ impl Panel {
             text::draw(painter, content.left(), baseline, galley, color);
         };
         let title = text::measure(painter, &title, TITLE);
-        write(TITLE, 0.0, TITLE_HEIGHT, title, INK);
-        write(BODY, SUBTITLE_TOP, LINE_HEIGHT, subtitle, MID);
+        write(TITLE, 0.0, TITLE_HEIGHT, title, palette.ink);
+        write(BODY, SUBTITLE_TOP, LINE_HEIGHT, subtitle, palette.mid);
 
         for (position, (label, amount)) in facts.iter().enumerate() {
             let top = facts_top + LINE_HEIGHT * position as f32;
@@ -327,12 +328,12 @@ impl Panel {
                 top,
                 LINE_HEIGHT,
                 text::measure(painter, label, BODY),
-                MID,
+                palette.mid,
             );
             let amount = text::measure(painter, amount, STRONG);
             let left = content.right() - amount.size().x;
             let baseline = STRONG.baseline_in_line(content.top() + top, LINE_HEIGHT);
-            text::draw(painter, left, baseline, amount, INK);
+            text::draw(painter, left, baseline, amount, palette.ink);
         }
 
         let mut reaction = Reaction::default();
@@ -345,12 +346,12 @@ impl Panel {
         let most = weights.map(|row| row.weight).max().unwrap_or(1).max(1);
         for (heading, rows_top, rows, footer, action) in parts {
             if let Some((top, title, note)) = heading {
-                write(HEADING, top, HEADING_HEIGHT, title, INK);
+                write(HEADING, top, HEADING_HEIGHT, title, palette.ink);
                 let note_top = top + HEADING_HEIGHT + HEADING_GAP;
-                write(BODY, note_top, LINE_HEIGHT, note, MID);
+                write(BODY, note_top, LINE_HEIGHT, note, palette.mid);
             }
             if let Some((top, footer)) = footer {
-                write(BODY, top, LINE_HEIGHT, footer, MID);
+                write(BODY, top, LINE_HEIGHT, footer, palette.mid);
             }
             for (position, row) in rows.iter().enumerate() {
                 let top = content.top() + rows_top + ROW_HEIGHT * position as f32;
@@ -724,22 +725,29 @@ impl Choice {
     }
 
     fn show(&self, ui: &mut Ui, area: Rect) -> Option<usize> {
+        let palette = theme::palette(ui.ctx());
         let painter = ui.painter();
         let kept = self.kept.to_string();
         let parts = [
-            ("Keep the newest ", BODY, MID),
-            (&kept, STRONG, INK),
-            (", free ", BODY, MID),
-            (&self.freed, STRONG, INK),
+            ("Keep the newest ", BODY, palette.mid),
+            (&kept, STRONG, palette.ink),
+            (", free ", BODY, palette.mid),
+            (&self.freed, STRONG, palette.ink),
         ];
         let line = text::paragraph(painter, &parts, area.width(), LINE_HEIGHT, 1);
         let baseline = BODY.baseline_in_line(area.top(), LINE_HEIGHT);
-        text::draw(painter, area.left(), baseline, line, MID);
+        text::draw(painter, area.left(), baseline, line, palette.mid);
         if let Some(note) = &self.note {
             let top = area.bottom() - LINE_HEIGHT;
-            let note = text::paragraph(painter, &[(note, BODY, MID)], area.width(), LINE_HEIGHT, 1);
+            let note = text::paragraph(
+                painter,
+                &[(note, BODY, palette.mid)],
+                area.width(),
+                LINE_HEIGHT,
+                1,
+            );
             let baseline = BODY.baseline_in_line(top, LINE_HEIGHT);
-            text::draw(painter, area.left(), baseline, note, MID);
+            text::draw(painter, area.left(), baseline, note, palette.mid);
         }
         if !self.has_slider() {
             return None;
@@ -766,7 +774,7 @@ impl Choice {
             response.scroll_to_me(None);
         }
         if response.has_focus() {
-            let stroke = Stroke::new(2.0, INK);
+            let stroke = Stroke::new(2.0, palette.ink);
             let ring = rail.expand(4.0);
             ui.painter()
                 .rect_stroke(ring, 0.0, stroke, StrokeKind::Inside);
@@ -776,6 +784,7 @@ impl Choice {
 }
 
 fn style_slider(ui: &mut Ui, width: f32) {
+    let palette = theme::palette(ui.ctx());
     let style = ui.style_mut();
     style.spacing.slider_width = width;
     style.spacing.slider_rail_height = SLIDER_RAIL;
@@ -785,15 +794,15 @@ fn style_slider(ui: &mut Ui, width: f32) {
         aspect_ratio: SLIDER_HANDLE_RATIO,
     };
     visuals.slider_trailing_fill = true;
-    visuals.selection.bg_fill = RED;
+    visuals.selection.bg_fill = palette.red;
     let widgets = &mut visuals.widgets;
     for widget in [
         &mut widgets.inactive,
         &mut widgets.hovered,
         &mut widgets.active,
     ] {
-        widget.bg_fill = LINE;
-        widget.fg_stroke = Stroke::new(SLIDER_HEIGHT, RED);
+        widget.bg_fill = palette.line;
+        widget.fg_stroke = Stroke::new(SLIDER_HEIGHT, palette.red);
         widget.corner_radius = 0.0.into();
         widget.expansion = 0.0;
     }
@@ -809,6 +818,7 @@ fn with_project(tree: &Tree, entry: NodeId) -> String {
 }
 
 pub fn style_scroll_bar(ui: &mut Ui) {
+    let palette = theme::palette(ui.ctx());
     let style = ui.style_mut();
     style.spacing.scroll = ScrollStyle {
         bar_width: 6.0,
@@ -827,12 +837,13 @@ pub fn style_scroll_bar(ui: &mut Ui) {
         &mut widgets.hovered,
         &mut widgets.active,
     ] {
-        widget.bg_fill = LINE;
+        widget.bg_fill = palette.line;
         widget.corner_radius = 0.0.into();
     }
 }
 
 fn show_row(ui: &Ui, row: &Row, share: f32, is_selected: bool, area: Rect) -> Response {
+    let palette = theme::palette(ui.ctx());
     let is_button = row.node.is_some();
     let sense = if is_button {
         Sense::click()
@@ -870,31 +881,31 @@ fn show_row(ui: &Ui, row: &Row, share: f32, is_selected: bool, area: Rect) -> Re
     }
     let painter = &painter;
     if is_button && response.hovered() {
-        painter.rect_filled(area, 0.0, HOVER);
+        painter.rect_filled(area, 0.0, palette.hover);
     }
     if is_selected {
         let marker = area.shrink(4.0);
-        painter.rect_filled(marker.with_max_x(marker.left() + 4.0), 0.0, RED);
+        painter.rect_filled(marker.with_max_x(marker.left() + 4.0), 0.0, palette.red);
     }
     let content = area.shrink2(vec2(SIDE, 0.0));
     let first = STRONG.baseline_in_line(area.top() + ROW_PADDING, LINE_HEIGHT);
     let amount = text::measure(painter, &row.amount, STRONG);
     let room = content.width() - amount.size().x - COLUMN_GAP;
     let amount_left = content.right() - amount.size().x;
-    text::draw(painter, amount_left, first, amount, INK);
+    text::draw(painter, amount_left, first, amount, palette.ink);
     if let Some(name) = text::fit_name(painter, &row.name, STRONG, room) {
         let width = name.size().x;
-        text::draw(painter, content.left(), first, name, INK);
+        text::draw(painter, content.left(), first, name, palette.ink);
         if row.is_removed {
             let through = content.left()..=content.left() + width;
-            painter.hline(through, first - 4.5, Stroke::new(1.0, INK));
+            painter.hline(through, first - 4.5, Stroke::new(1.0, palette.ink));
         }
     }
     let second_top = area.top() + ROW_PADDING + LINE_HEIGHT;
     let second = SMALL.baseline_in_line(second_top, SMALL_LINE_HEIGHT);
     let write_caption = |caption: &str| {
         if let Some(caption) = text::fit(painter, caption, SMALL, content.width()) {
-            text::draw(painter, content.left(), second, caption, MID);
+            text::draw(painter, content.left(), second, caption, palette.mid);
         }
     };
     match &row.caption {
@@ -903,11 +914,11 @@ fn show_row(ui: &Ui, row: &Row, share: f32, is_selected: bool, area: Rect) -> Re
             if let Some(relation) = relation {
                 let relation = text::measure(painter, relation, SMALL);
                 let width = relation.size().x;
-                text::draw(painter, left, second, relation, MID);
+                text::draw(painter, left, second, relation, palette.mid);
                 left += width + WORD_GAP;
             }
             if let Some(folder) = text::fit_end(painter, folder, SMALL, content.right() - left) {
-                text::draw(painter, left, second, folder, MID);
+                text::draw(painter, left, second, folder, palette.mid);
             }
         }
         Caption::Cost(caption) => write_caption(caption),
@@ -919,16 +930,17 @@ fn show_row(ui: &Ui, row: &Row, share: f32, is_selected: bool, area: Rect) -> Re
         content.x_range(),
         bar_bottom - SHARE_BAR_HEIGHT..=bar_bottom,
     );
-    painter.rect_filled(bar, 0.0, LINE);
+    painter.rect_filled(bar, 0.0, palette.line);
     let filled = bar.with_max_x(bar.left() + bar.width() * share.max(0.01));
     painter.rect_filled(filled, 0.0, kind_color(row.kind));
     if response.has_focus() {
-        painter.rect_stroke(area, 0.0, Stroke::new(2.0, INK), StrokeKind::Inside);
+        painter.rect_stroke(area, 0.0, Stroke::new(2.0, palette.ink), StrokeKind::Inside);
     }
     response
 }
 
 fn show_summary(ui: &Ui, view: &View, area: Rect, expanded: bool) -> bool {
+    let palette = theme::palette(ui.ctx());
     let name = view.tree.title(view.open);
     let bytes = view.tree.node(view.open).bytes;
     let summary = if expanded || bytes == 0 {
@@ -945,19 +957,27 @@ fn show_summary(ui: &Ui, view: &View, area: Rect, expanded: bool) -> bool {
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_expanded(expanded));
     let painter = ui.painter_at(area);
-    let fill = if response.hovered() { HOVER } else { SURFACE };
+    let fill = if response.hovered() {
+        palette.hover
+    } else {
+        palette.surface
+    };
     painter.rect_filled(area, 0.0, fill);
-    painter.hline(area.x_range(), area.top() + 0.5, Stroke::new(1.0, LINE));
+    painter.hline(
+        area.x_range(),
+        area.top() + 0.5,
+        Stroke::new(1.0, palette.line),
+    );
     let baseline = STRONG.baseline_in_line(area.top(), area.height());
     let label = text::measure(&painter, action, STRONG);
     let right = area.right() - SIDE - label.size().x;
     let room = right - COLUMN_GAP - area.left() - SIDE;
     if let Some(title) = text::fit_end(&painter, &summary, BODY, room) {
-        text::draw(&painter, area.left() + SIDE, baseline, title, MID);
+        text::draw(&painter, area.left() + SIDE, baseline, title, palette.mid);
     }
-    text::draw(&painter, right, baseline, label, INK);
+    text::draw(&painter, right, baseline, label, palette.ink);
     if response.has_focus() {
-        painter.rect_stroke(area, 0.0, Stroke::new(2.0, INK), StrokeKind::Inside);
+        painter.rect_stroke(area, 0.0, Stroke::new(2.0, palette.ink), StrokeKind::Inside);
     }
     response.clicked()
 }
@@ -979,6 +999,7 @@ impl Detail {
         area: Rect,
         location: &mut location::Location,
     ) -> Option<ListChange> {
+        let palette = theme::palette(ui.ctx());
         let shown = view.selected.unwrap_or(view.open);
         let response = ui.interact(area, Id::unique("detail"), Sense::hover());
         response.widget_info(|| {
@@ -1001,10 +1022,10 @@ impl Detail {
         });
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
-        ui.painter().rect_filled(area, 0.0, SURFACE);
+        ui.painter().rect_filled(area, 0.0, palette.surface);
         if view.selected.is_some() {
             ui.painter()
-                .rect_filled(area.with_max_y(area.top() + DETAIL_RULE), 0.0, INK);
+                .rect_filled(area.with_max_y(area.top() + DETAIL_RULE), 0.0, palette.ink);
         }
         let builder = UiBuilder::new().max_rect(area).id_salt("details");
         ui.scope_builder(builder, |ui| {
@@ -1023,7 +1044,7 @@ impl Detail {
                             block.left() + SIDE,
                             block.top() + baseline,
                             line,
-                            MID,
+                            palette.mid,
                         );
                     }
                     if let Some(actions) = self.location {
@@ -1048,6 +1069,7 @@ fn measure_detail(
     panel_width: f32,
     location: &mut location::Location,
 ) -> Detail {
+    let palette = theme::palette(ui.ctx());
     let tree = view.tree;
     let shown = view.selected.unwrap_or(view.open);
     let node = tree.node(shown);
@@ -1056,10 +1078,13 @@ fn measure_detail(
     let name = tree.title(shown);
     let on_disk = format::size(node.bytes);
     let listed = format::size(node.listed);
-    let mut size = vec![(on_disk.as_str(), STRONG, INK), (" on disk", BODY, MID)];
+    let mut size = vec![
+        (on_disk.as_str(), STRONG, palette.ink),
+        (" on disk", BODY, palette.mid),
+    ];
     if listed != on_disk {
-        size.push((", listed as ", BODY, MID));
-        size.push((listed.as_str(), STRONG, INK));
+        size.push((", listed as ", BODY, palette.mid));
+        size.push((listed.as_str(), STRONG, palette.ink));
     }
     let note = if view.selected.is_some() && !view.selected_is_drawn {
         Some("Too small to draw on the map".to_owned())
@@ -1096,7 +1121,7 @@ fn measure_detail(
             DETAIL_NAME.baseline_in_line(0.0, DETAIL_NAME_HEIGHT),
             text::paragraph(
                 painter,
-                &[(name, DETAIL_NAME, INK)],
+                &[(name, DETAIL_NAME, palette.ink)],
                 width - beside,
                 DETAIL_NAME_HEIGHT,
                 usize::MAX,
@@ -1112,7 +1137,7 @@ fn measure_detail(
         BODY.baseline_in_line(0.0, LINE_HEIGHT),
         text::paragraph(
             painter,
-            &[(&path, BODY, MID)],
+            &[(&path, BODY, palette.mid)],
             path_width,
             LINE_HEIGHT,
             usize::MAX,
@@ -1128,7 +1153,13 @@ fn measure_detail(
         let share = format!("{share} of this view");
         lines.push((
             BODY.baseline_in_line(0.0, LINE_HEIGHT),
-            text::paragraph(painter, &[(&share, BODY, MID)], width, LINE_HEIGHT, 1),
+            text::paragraph(
+                painter,
+                &[(&share, BODY, palette.mid)],
+                width,
+                LINE_HEIGHT,
+                1,
+            ),
         ));
     }
     let cost = node.reclaim.map(Reclaim::cost);
@@ -1138,7 +1169,7 @@ fn measure_detail(
     for note in notes.chain(shown_standing) {
         lines.push((
             BODY.baseline_in_line(0.0, LINE_HEIGHT),
-            text::paragraph(painter, &[(note, BODY, MID)], width, LINE_HEIGHT, 2),
+            text::paragraph(painter, &[(note, BODY, palette.mid)], width, LINE_HEIGHT, 2),
         ));
     }
     let (above, below) = if view.is_narrow {

@@ -1095,3 +1095,35 @@ fn reclaim_group_notes_state_consequences_in_full_at_both_widths() {
         }
     }
 }
+
+#[test]
+fn a_new_theme_shows_when_the_window_regains_focus() {
+    const HERMES: &str = include_str!("../fixtures/hermes-colors.toml");
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("colors.toml");
+    std::fs::write(&file, HERMES).unwrap();
+    let mut session = Session::open();
+    session.app = App::sample(&session.ctx)
+        .with_motion(Motion::reduced())
+        .following_theme(&session.ctx, file.clone());
+    session.app.reveal(&format!("{HOME}/Projects"));
+    session.settle();
+    let place = (session.app.open_folder(), session.selected());
+    assert!(place.1.is_some());
+    assert_eq!(session.outlines(RED).len(), 1);
+
+    let orange = Color32::from_rgb(0xff, 0x88, 0x00);
+    std::fs::write(&file, HERMES.replace("#ff4a3d", "#ff8800")).unwrap();
+    session.settle();
+    assert_eq!(session.outlines(RED).len(), 1);
+    session.send(vec![Event::WindowFocused(true)]);
+    session.settle();
+    assert!(session.outlines(RED).is_empty());
+    assert_eq!(session.outlines(orange).len(), 1);
+    assert_eq!((session.app.open_folder(), session.selected()), place);
+
+    std::fs::remove_file(&file).unwrap();
+    session.send(vec![Event::WindowFocused(true)]);
+    session.settle();
+    assert_eq!(session.outlines(RED).len(), 1);
+}

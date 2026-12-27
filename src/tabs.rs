@@ -3,7 +3,7 @@ use eframe::egui::{CursorIcon, Id, Rect, Role, Sense, Stroke, StrokeKind, Ui, Wi
 use crate::{
     nix::STORE,
     text::{self, TextStyle},
-    theme::{INK, LINE, MID, RED},
+    theme,
     tree::{NodeId, Tree},
 };
 
@@ -81,9 +81,10 @@ impl Places {
 }
 
 pub fn show(ui: &Ui, current: Tab, area: Rect) -> Option<Tab> {
+    let palette = theme::palette(ui.ctx());
     let painter = ui.painter_at(area);
     let rule = area.with_min_y(area.bottom() - 1.0);
-    painter.rect_filled(rule, 0.0, LINE);
+    painter.rect_filled(rule, 0.0, palette.line);
     let width = area.width() / PLACES;
     let mut chosen = None;
     for (position, (tab, name)) in TABS.into_iter().enumerate() {
@@ -96,12 +97,12 @@ pub fn show(ui: &Ui, current: Tab, area: Rect) -> Option<Tab> {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         if is_current {
-            painter.rect_filled(button.with_min_y(button.bottom() - 2.0), 0.0, RED);
+            painter.rect_filled(button.with_min_y(button.bottom() - 2.0), 0.0, palette.red);
         }
         let color = if is_current || response.hovered() {
-            INK
+            palette.ink
         } else {
-            MID
+            palette.mid
         };
         let label = text::measure(&painter, name, LABEL);
         let line_top = button.center().y - 0.5 - LINE_HEIGHT / 2.0;
@@ -109,7 +110,12 @@ pub fn show(ui: &Ui, current: Tab, area: Rect) -> Option<Tab> {
         let left = button.center().x - label.size().x / 2.0;
         text::draw(&painter, left, baseline, label, color);
         if response.has_focus() {
-            painter.rect_stroke(button, 0.0, Stroke::new(2.0, INK), StrokeKind::Inside);
+            painter.rect_stroke(
+                button,
+                0.0,
+                Stroke::new(2.0, palette.ink),
+                StrokeKind::Inside,
+            );
         }
         if response.clicked() && !is_current {
             chosen = Some(tab);

@@ -7,7 +7,7 @@ use disktree::{
     motion::Motion,
     nix::ThisMachine,
     scan::{self, Scan},
-    window_options,
+    theme, window_options,
 };
 
 fn is_account_home(folder: &Path, uid: u32, accounts: &str) -> bool {
@@ -27,8 +27,10 @@ fn main() -> eframe::Result {
         window_options(),
         Box::new(|creation| {
             let app = App::scanning(&creation.egui_ctx, Scan::installed);
-            let app = app.with_motion(Motion::of_desktop());
             let folder = scan::home();
+            let app = app
+                .with_motion(Motion::of_desktop())
+                .following_theme(&creation.egui_ctx, theme::published_file(&folder));
             let uid = rustix::process::getuid().as_raw();
             let accounts = fs::read_to_string("/etc/passwd").unwrap_or_default();
             let app = if is_account_home(&folder, uid, &accounts) {

@@ -19,7 +19,7 @@ use crate::{
     reclaim::Reclaim,
     stripes::Stripes,
     text::{self, TextStyle},
-    theme::{BACKGROUND, DEEP, DIM, INK, LINE, MID, RED, SURFACE, TILE_INK, kind_color},
+    theme::{self, Palette, TILE_INK, kind_color},
     transition::{Frame, Transition},
     tree::{Kind, Node, NodeId, Tree},
 };
@@ -156,6 +156,7 @@ impl Map {
         list: &CleanupList,
         area: Rect,
     ) -> Option<Request> {
+        let palette = theme::palette(ui.ctx());
         if area.size() != self.size {
             self.size = area.size();
             self.layout = Layout::new(tree, self.focus, self.size);
@@ -171,7 +172,7 @@ impl Map {
         }
 
         let painter = ui.painter_at(Rect::from_min_size(origin, area.size()));
-        painter.rect_filled(painter.clip_rect(), 0.0, BACKGROUND);
+        painter.rect_filled(painter.clip_rect(), 0.0, palette.background);
         let labelled_before = std::mem::take(&mut self.labelled);
         let mut spent = Duration::ZERO;
         for frame in self.transition.frames(now) {
@@ -184,6 +185,7 @@ impl Map {
             let node = frame.cell.node;
             let block = Block {
                 painter: &faded,
+                palette,
                 node: tree.node(node),
                 name: tree.title(node),
                 rect,
@@ -309,9 +311,10 @@ impl Map {
         area: Rect,
         listed: &Reaction,
     ) {
+        let palette = theme::palette(ui.ctx());
         if ui.memory(|memory| memory.has_focus(Id::unique("map"))) {
             let ring = area.expand(4.0);
-            let stroke = Stroke::new(2.0, INK);
+            let stroke = Stroke::new(2.0, palette.ink);
             ui.painter()
                 .rect_stroke(ring, 0.0, stroke, StrokeKind::Inside);
         }
@@ -331,11 +334,11 @@ impl Map {
             })
         };
         if let Some(rect) = pointed.and_then(outline) {
-            painter.rect_stroke(rect, 0.0, Stroke::new(2.0, INK), StrokeKind::Inside);
+            painter.rect_stroke(rect, 0.0, Stroke::new(2.0, palette.ink), StrokeKind::Inside);
         }
         let selected = self.selected.and_then(outline);
         if let Some(rect) = selected {
-            let edge = Stroke::new(SELECTION_WIDTH, RED);
+            let edge = Stroke::new(SELECTION_WIDTH, palette.red);
             painter.rect_stroke(rect, 0.0, edge, StrokeKind::Inside);
             let inside = rect.shrink(SELECTION_WIDTH);
             let dark = Stroke::new(INNER_EDGE, TILE_INK);
@@ -362,6 +365,7 @@ impl Map {
         pointed: Pointed,
         selected: Option<Rect>,
     ) {
+        let palette = theme::palette(painter.ctx());
         let node = tree.node(pointed.node);
         let whole = tree.node(self.focus).bytes.max(1);
         let share = format::share(node.bytes as f64 / whole as f64);
@@ -373,8 +377,14 @@ impl Map {
             (style.baseline_in_line(0.0, height), galley)
         };
         let mut lines = vec![
-            line(tree.title(pointed.node), TIP_NAME, INK, TIP_NAME_HEIGHT, 3),
-            line(&size, TIP_BODY, MID, TIP_LINE_HEIGHT, 1),
+            line(
+                tree.title(pointed.node),
+                TIP_NAME,
+                palette.ink,
+                TIP_NAME_HEIGHT,
+                3,
+            ),
+            line(&size, TIP_BODY, palette.mid, TIP_LINE_HEIGHT, 1),
         ];
         let change = changes.and_then(|changes| {
             let change = changes.of(tree, pointed.node);
@@ -382,10 +392,10 @@ impl Map {
             (change.amount() >= LEAST_TOLD_CHANGE)
                 .then(|| format!("{} since {since}", change.describe()))
         });
-        lines.extend(change.map(|text| line(&text, TIP_BODY, MID, TIP_LINE_HEIGHT, 1)));
+        lines.extend(change.map(|text| line(&text, TIP_BODY, palette.mid, TIP_LINE_HEIGHT, 1)));
         let cost = node.reclaim.map(Reclaim::cost);
-        lines.extend(cost.map(|text| line(text, TIP_BODY, MID, TIP_LINE_HEIGHT, 2)));
-        lines.extend(undrawn.map(|text| line(&text, TIP_BODY, MID, TIP_LINE_HEIGHT, 2)));
+        lines.extend(cost.map(|text| line(text, TIP_BODY, palette.mid, TIP_LINE_HEIGHT, 2)));
+        lines.extend(undrawn.map(|text| line(&text, TIP_BODY, palette.mid, TIP_LINE_HEIGHT, 2)));
 
         let size = lines.iter().fold(Vec2::ZERO, |size, (_, line)| {
             vec2(size.x.max(line.size().x), size.y + line.size().y)
@@ -413,12 +423,24 @@ impl Map {
                 Rect::from_min_size(pos2(left, top), size)
             })
             .round_to_pixels(painter.pixels_per_point());
-        painter.rect(tip, 0.0, DEEP, Stroke::new(1.0, LINE), StrokeKind::Inside);
-        painter.rect_filled(tip.with_max_y(tip.top() + TIP_RULE), 0.0, INK);
+        painter.rect(
+            tip,
+            0.0,
+            palette.deep,
+            Stroke::new(1.0, palette.line),
+            StrokeKind::Inside,
+        );
+        painter.rect_filled(tip.with_max_y(tip.top() + TIP_RULE), 0.0, palette.ink);
         let mut y = tip.top() + TIP_RULE + TIP_PADDING.y;
         for (baseline, line) in lines {
             let height = line.size().y;
-            text::draw(painter, tip.left() + TIP_PADDING.x, y + baseline, line, INK);
+            text::draw(
+                painter,
+                tip.left() + TIP_PADDING.x,
+                y + baseline,
+                line,
+                palette.ink,
+            );
             y += height;
         }
     }
@@ -442,6 +464,7 @@ fn activate(tree: &Tree, node: NodeId) -> Request {
 
 struct Block<'a> {
     painter: &'a Painter,
+    palette: Palette,
     node: &'a Node,
     name: &'a str,
     rect: Rect,
@@ -456,15 +479,25 @@ impl Block<'_> {
             return;
         }
         if frame.cell.open {
-            self.fill(self.painter, self.rect, SURFACE, Stroke::new(1.0, LINE));
+            self.fill(
+                self.painter,
+                self.rect,
+                self.palette.surface,
+                Stroke::new(1.0, self.palette.line),
+            );
             return;
         }
         if self.is_listed {
-            let edge = Stroke::new(1.0, self.color(MID));
-            self.fill(self.painter, self.rect, SURFACE, edge);
+            let edge = Stroke::new(1.0, self.color(self.palette.mid));
+            self.fill(self.painter, self.rect, self.palette.surface, edge);
             return;
         }
-        self.fill(self.painter, self.rect, self.color(DIM), Stroke::NONE);
+        self.fill(
+            self.painter,
+            self.rect,
+            self.color(self.palette.dim()),
+            Stroke::NONE,
+        );
         if self.has_stripes() {
             stripes.cover(self.painter, self.settle(self.rect), origin);
         }
@@ -533,7 +566,12 @@ impl Block<'_> {
         let mut left = min.x + 9.0;
         if self.node.kind != Kind::Mixed {
             let marker = Rect::from_min_size(pos2(left, min.y + 8.0), vec2(9.0, 9.0));
-            self.fill(self.painter, marker, self.color(LINE), Stroke::NONE);
+            self.fill(
+                self.painter,
+                marker,
+                self.color(self.palette.line),
+                Stroke::NONE,
+            );
             left += 15.0;
         }
         let right = max.x - 9.0;
@@ -542,13 +580,13 @@ impl Block<'_> {
             let amount = text::measure(self.painter, &format::size(self.node.bytes), FOLDER_SIZE);
             let x = right - amount.size().x;
             if let Some(name) = fit(x - left - 10.0) {
-                self.write(self.painter, left, baseline, name, INK);
-                self.write(self.painter, x, baseline, amount, MID);
+                self.write(self.painter, left, baseline, name, self.palette.ink);
+                self.write(self.painter, x, baseline, amount, self.palette.mid);
                 return;
             }
         }
         if let Some(name) = fit(right - left) {
-            self.write(self.painter, left, baseline, name, INK);
+            self.write(self.painter, left, baseline, name, self.palette.ink);
         }
     }
 
@@ -556,11 +594,11 @@ impl Block<'_> {
         let (width, height) = (self.rect.width(), self.rect.height());
         let painter = self.painter;
         let color = if self.is_listed {
-            INK
+            self.palette.ink
         } else if self.is_dimmed {
-            MID
+            self.palette.mid
         } else if self.node.kind == Kind::Mixed {
-            INK
+            self.palette.ink
         } else {
             TILE_INK
         };

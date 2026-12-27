@@ -5,9 +5,7 @@ use eframe::egui::{
 
 use crate::{
     text::{self, TextStyle},
-    theme::{
-        BACKGROUND, HOLD, INK, MID, ON_HOLD, ON_RED, RED, REVERSIBLE_HELD, REVERSIBLE_HOLD, SURFACE,
-    },
+    theme::{self, ON_HOLD},
 };
 
 const SECONDS: f64 = 1.5;
@@ -109,13 +107,14 @@ impl HoldButton {
     }
 
     fn paint(&self, ui: &Ui, response: &Response, area: Rect, is_enabled: bool) {
+        let palette = theme::palette(ui.ctx());
         let painter = ui.painter();
         let label = text::measure(painter, &self.label, LABEL);
         let baseline = LABEL.baseline_in_line(area.top() + PADDING.y, LINE_HEIGHT);
         let left = area.left() + PADDING.x;
         if !is_enabled {
-            painter.rect_filled(area, 0.0, SURFACE);
-            text::draw(painter, left, baseline, label, MID);
+            painter.rect_filled(area, 0.0, palette.surface);
+            text::draw(painter, left, baseline, label, palette.mid);
             return;
         }
         if response.hovered() {
@@ -123,9 +122,9 @@ impl HoldButton {
         }
         let share = self.hold.map_or(0.0, |hold| hold.seconds / SECONDS) as f32;
         let (resting, held, on_resting, on_held) = if self.is_reversible {
-            (REVERSIBLE_HOLD, REVERSIBLE_HELD, INK, BACKGROUND)
+            (palette.line, palette.ink, palette.ink, palette.background)
         } else {
-            (HOLD, RED, ON_HOLD, ON_RED)
+            (palette.hold, palette.red, ON_HOLD, palette.on_red)
         };
         painter.rect_filled(area, 0.0, resting);
         let filled = area.with_max_x(area.left() + area.width() * share);
@@ -138,8 +137,8 @@ impl HoldButton {
             text::draw(&part, left, baseline, label.clone(), color);
         }
         if response.has_focus() {
-            painter.rect_stroke(area, 0.0, Stroke::new(2.0, INK), StrokeKind::Inside);
-            let inner = Stroke::new(1.0, BACKGROUND);
+            painter.rect_stroke(area, 0.0, Stroke::new(2.0, palette.ink), StrokeKind::Inside);
+            let inner = Stroke::new(1.0, palette.background);
             painter.rect_stroke(area.shrink(2.0), 0.0, inner, StrokeKind::Inside);
         }
     }
