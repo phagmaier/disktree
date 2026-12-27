@@ -12,10 +12,10 @@ Spec: [SPEC.md](SPEC.md)
 
 - [ ] DT-011 — Remove old generations
   - Spec: Nix, Cleanup · Depends on: DT-008, DT-010
-  - Built, tested against a fake Nix store and reviewed. Only the real cleanup remains.
-  - `src/main.rs` uses the installed scanner. Without the module it scans with limits and promises sizes before compression, so the real cleanup needs a window that starts `scanner/run-with-access.sh`.
-  - During it, also check that a second removal within five minutes asks for the password again.
-  - Done when: one real cleanup, run with the user's approval, frees the promised amount to within 2%.
+  - Built, tested against a fake Nix store and reviewed. The real cleanup ran on `nix-desktop` on 2026-12-26, keeping the newest 5: it removed generations 173 to 182 and 5,851 measured packages, and nothing else.
+  - The removed files took up 10.50 GB in the scan, and a new scan found every remaining package unchanged. Free space rose by 10.25 GB, 2.3% less.
+  - Blocked: is that close enough? The files match exactly, but the free space btrfs reports misses the 2% limit in the spec. The cause of the difference isn't known.
+  - Not seen in the real run: that a second removal within five minutes asks for the password again. Check it with the next cleanup.
 
 - [ ] DT-012 — Review everything that can delete or has extra access
   - Range: the commit before DT-009..the commit completing DT-011, plus the scanner from DT-003
