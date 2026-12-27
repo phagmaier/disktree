@@ -10,7 +10,9 @@ use crate::{
     map::{Map, Request},
     motion::Motion,
     panel::{Panel, View},
-    path_bar, sample,
+    path_bar,
+    reclaim::Reclaimable,
+    sample,
     scan::{self, Limits, Progress, Scan, Update, Usage},
     stripes::Stripes,
     tabs::Tab,
@@ -77,7 +79,7 @@ pub struct App {
     motion: Motion,
     stripes: Stripes,
     totals: Vec<KindTotal>,
-    reclaimable: u64,
+    reclaimable: Reclaimable,
 }
 
 #[derive(PartialEq)]
@@ -140,7 +142,7 @@ impl App {
             panel: Panel::default(),
             motion: Motion::default(),
             totals: Vec::new(),
-            reclaimable: 0,
+            reclaimable: Reclaimable::default(),
         };
         app.count_kinds();
         app.panel.list(&app.tree, app.map.focus());
@@ -157,13 +159,10 @@ impl App {
             label,
             bytes: 0,
         });
-        self.reclaimable = 0;
+        self.reclaimable = Reclaimable::in_tree(&self.tree);
         for item in self.tree.items() {
             if let Some(total) = totals.iter_mut().find(|total| total.kind == item.kind) {
                 total.bytes += item.bytes;
-            }
-            if item.reclaimable {
-                self.reclaimable += item.bytes;
             }
         }
         self.totals = totals.into();
@@ -188,12 +187,13 @@ impl App {
         self.saved_day = update.saved_on.map(format::local_day);
         self.comparison = update.comparison;
         if Arc::ptr_eq(&self.tree, &update.tree) {
-            self.highlight_changes();
+            self.highlight_listed();
             self.status = Status::Scan(update.progress);
             return;
         }
         self.tree = update.tree;
-        self.highlight_changes();
+        self.count_kinds();
+        self.highlight_listed();
         let focus = self.tree.nearest(&self.place);
         let selected = self
             .selection
@@ -207,7 +207,6 @@ impl App {
         self.status = Status::Scan(update.progress);
         self.map.replace(&self.tree, focus, selected);
         self.panel.list(&self.tree, focus);
-        self.count_kinds();
     }
 
     fn changes(&self) -> Option<&Changes> {
@@ -217,18 +216,19 @@ impl App {
         }
     }
 
-    fn highlight_changes(&mut self) {
+    fn highlight_listed(&mut self) {
         self.highlight = match self.panel.tab() {
             Tab::Largest => None,
             Tab::Changed => self.changes().map(|changes| changes.highlight(&self.tree)),
+            Tab::Reclaim => Some(Highlight::of(&self.tree, self.reclaimable.entries())),
         };
     }
 
     fn switch_to(&mut self, tab: Tab, now: f64) {
         self.panel.switch_to(tab);
-        self.highlight_changes();
+        self.highlight_listed();
         let root = self.tree.root();
-        if tab == Tab::Changed && self.map.focus() != root {
+        if tab != Tab::Largest && self.map.focus() != root {
             self.open(root, now);
         }
     }
@@ -281,6 +281,10 @@ impl App {
 
     pub fn show_changed(&mut self, now: f64) {
         self.switch_to(Tab::Changed, now);
+    }
+
+    pub fn show_reclaim(&mut self, now: f64) {
+        self.switch_to(Tab::Reclaim, now);
     }
 
     pub fn reveal(&mut self, path: &str) {
@@ -357,7 +361,9 @@ impl App {
         let view = View {
             tree: &self.tree,
             comparison: &self.comparison,
+            reclaimable: &self.reclaimable,
             is_limited: self.limits.is_some(),
+            is_scanning: matches!(self.status, Status::Scan(Progress::Scanning { .. })),
             open: self.map.focus(),
             selected,
             selected_is_drawn: selected.is_some_and(|node| self.map.is_drawn(node)),
@@ -522,8 +528,8 @@ impl App {
                     format::size(total.bytes),
                 )
             })
-            .chain((self.reclaimable > 0).then(|| {
-                let amount = format::size(self.reclaimable);
+            .chain((self.reclaimable.total > 0).then(|| {
+                let amount = format::size(self.reclaimable.total);
                 (LegendMark::Stripes, "Safe to reclaim", amount)
             }))
             .chain(

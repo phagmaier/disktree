@@ -1,6 +1,8 @@
 mod packed;
 
-use std::{cmp::Reverse, collections::BinaryHeap, ops::Range};
+use std::{cmp::Reverse, collections::BinaryHeap, ops::Range, path::Path};
+
+use crate::reclaim::Reclaim;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -32,7 +34,7 @@ struct Item {
     bytes: u64,
     listed: u64,
     kind: Option<Kind>,
-    reclaimable: bool,
+    reclaim: Option<Reclaim>,
 }
 
 #[derive(Clone)]
@@ -63,7 +65,7 @@ impl Items {
             bytes,
             listed: bytes,
             kind: None,
-            reclaimable: false,
+            reclaim: None,
         });
         self.list.len() as u32 - 1
     }
@@ -78,10 +80,10 @@ impl Items {
         std::mem::take(&mut item.bytes)
     }
 
-    pub fn describe(&mut self, item: u32, kind: Kind, reclaimable: bool) {
+    pub fn describe(&mut self, item: u32, kind: Kind, reclaim: Option<Reclaim>) {
         let item = &mut self.list[item as usize];
         item.kind = Some(kind);
-        item.reclaimable = reclaimable;
+        item.reclaim = reclaim;
     }
 
     pub fn placed_bytes(&self) -> u64 {
@@ -127,6 +129,61 @@ impl Children {
     }
 }
 
+pub struct Contents<'a> {
+    items: &'a Items,
+    children: Children,
+}
+
+impl<'a> Contents<'a> {
+    pub fn new(items: &'a Items) -> Self {
+        Self {
+            items,
+            children: Children::new(&items.list),
+        }
+    }
+
+    pub fn name(&self, item: u32) -> &'a str {
+        self.items.name(item)
+    }
+
+    pub fn inside(&self, folder: u32) -> &[u32] {
+        self.children.of(folder)
+    }
+
+    pub fn at(&self, path: &str) -> Vec<u32> {
+        let steps = path.split('/').filter(|step| !step.is_empty());
+        steps.fold(vec![ROOT_ITEM], |folders, step| {
+            folders
+                .into_iter()
+                .flat_map(|folder| self.inside(folder))
+                .filter(|&&item| self.name(item) == step)
+                .copied()
+                .collect()
+        })
+    }
+
+    pub fn visible_in(&self, folder: &Path) -> Vec<u32> {
+        self.at(&folder.to_string_lossy())
+            .into_iter()
+            .flat_map(|folder| self.inside(folder))
+            .filter(|&&item| !self.name(item).starts_with('.'))
+            .copied()
+            .collect()
+    }
+
+    pub fn path(&self, item: u32) -> String {
+        let parent = |&item: &u32| Some(self.items.list[item as usize].parent);
+        let mut steps: Vec<_> = std::iter::successors(Some(item), parent)
+            .take_while(|&item| item != ROOT_ITEM)
+            .collect();
+        steps.reverse();
+        steps
+            .into_iter()
+            .flat_map(|item| ["/", self.name(item)])
+            .collect()
+    }
+}
+
 pub struct Node {
     name: Range<u32>,
     first_child: u32,
@@ -135,10 +192,14 @@ pub struct Node {
     pub bytes: u64,
     pub listed: u64,
     pub kind: Kind,
-    pub reclaimable: bool,
+    pub reclaim: Option<Reclaim>,
 }
 
 impl Node {
+    pub fn is_offered(&self) -> bool {
+        self.reclaim.is_some_and(Reclaim::is_offered)
+    }
+
     pub fn has_children(&self) -> bool {
         self.child_count > 0
     }
@@ -155,8 +216,16 @@ pub struct Tree {
 
 impl Tree {
     pub fn new(items: &Items, kinds: &[(String, Kind)]) -> Self {
-        let children = Children::new(&items.list);
-        let sizes = sizes(&items.list, &children);
+        Self::described(&Contents::new(items), kinds, &[])
+    }
+
+    pub fn described(
+        contents: &Contents,
+        kinds: &[(String, Kind)],
+        reclaimable: &[(String, Reclaim)],
+    ) -> Self {
+        let Contents { items, children } = contents;
+        let sizes = sizes(&items.list, children);
         let mut tree = Self {
             names: String::new(),
             nodes: vec![Node {
@@ -167,14 +236,14 @@ impl Tree {
                 bytes: sizes[ROOT_ITEM as usize].bytes,
                 listed: sizes[ROOT_ITEM as usize].listed,
                 kind: Kind::System,
-                reclaimable: false,
+                reclaim: None,
             }],
         };
         let mut sources = vec![ROOT_ITEM];
         let mut own_kinds = vec![items.list[ROOT_ITEM as usize].kind];
         let mut position = 0;
         while position < tree.nodes.len() {
-            let mut visible = visible(&children, &sizes, sources[position]);
+            let mut visible = visible(children, &sizes, sources[position]);
             visible.sort_by_key(|&item| Reverse(sizes[item as usize].bytes));
             tree.nodes[position].first_child = tree.nodes.len() as u32;
             tree.nodes[position].child_count = visible.len() as u32;
@@ -182,7 +251,7 @@ impl Tree {
                 let start = tree.names.len() as u32;
                 tree.names.push_str(items.name(first));
                 let mut last = first;
-                while let Some(only) = single_folder_inside(&children, &sizes, last) {
+                while let Some(only) = single_folder_inside(children, &sizes, last) {
                     tree.names.push('/');
                     tree.names.push_str(items.name(only));
                     last = only;
@@ -196,7 +265,7 @@ impl Tree {
                     bytes: sizes[last as usize].bytes,
                     listed: sizes[last as usize].listed,
                     kind: Kind::System,
-                    reclaimable: item.reclaimable,
+                    reclaim: item.reclaim,
                 });
                 sources.push(last);
                 own_kinds.push(item.kind);
@@ -209,7 +278,41 @@ impl Tree {
             }
         }
         tree.spread_kinds(&own_kinds);
+        for (path, reclaim) in reclaimable {
+            if let Some(NodeId(index)) = tree.find(path) {
+                tree.nodes[index as usize].reclaim = Some(*reclaim);
+            }
+        }
+        tree.spread_reclaim();
         tree
+    }
+
+    fn spread_reclaim(&mut self) {
+        for index in 0..self.nodes.len() {
+            let outer = self.nodes[index].parent.map(|parent| self.node(parent));
+            if let Some(reclaim) = outer.and_then(|outer| outer.reclaim) {
+                self.nodes[index].reclaim = Some(reclaim);
+            }
+        }
+    }
+
+    pub fn reclaim_entries(&self) -> Vec<(NodeId, Reclaim)> {
+        let is_outermost = |node: &Node| {
+            node.parent
+                .is_none_or(|parent| self.node(parent).reclaim.is_none())
+        };
+        (0..)
+            .map(NodeId)
+            .zip(&self.nodes)
+            .filter(|(_, node)| is_outermost(node))
+            .filter_map(|(id, node)| Some((id, node.reclaim?)))
+            .collect()
+    }
+
+    pub fn total(&self, nodes: impl Iterator<Item = NodeId>) -> u64 {
+        nodes
+            .map(|id| self.node(id).bytes)
+            .fold(0, u64::saturating_add)
     }
 
     fn spread_kinds(&mut self, own: &[Option<Kind>]) {

@@ -15,6 +15,7 @@ use crate::{
     format,
     layout::{Layout, Undrawn},
     panel::Reaction,
+    reclaim::Reclaim,
     stripes::Stripes,
     text::{self, TextStyle},
     theme::{BACKGROUND, DEEP, DIM, INK, LINE, MID, RED, SURFACE, TILE_INK, kind_color},
@@ -356,6 +357,8 @@ impl Map {
                 .then(|| format!("{} since {since}", change.describe()))
         });
         lines.extend(change.map(|text| line(&text, TIP_BODY, MID, TIP_LINE_HEIGHT, 1)));
+        let cost = node.reclaim.map(Reclaim::cost);
+        lines.extend(cost.map(|text| line(text, TIP_BODY, MID, TIP_LINE_HEIGHT, 2)));
         lines.extend(undrawn.map(|text| line(&text, TIP_BODY, MID, TIP_LINE_HEIGHT, 2)));
 
         let size = lines.iter().fold(Vec2::ZERO, |size, (_, line)| {
@@ -426,7 +429,7 @@ impl Block<'_> {
     }
 
     fn has_stripes(&self) -> bool {
-        self.node.reclaimable && !self.is_dimmed
+        self.node.is_offered() && !self.is_dimmed
     }
 
     fn has_label(&self, frame: &Frame) -> bool {

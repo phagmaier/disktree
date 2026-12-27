@@ -1,4 +1,5 @@
 use super::{Kind, Node, NodeId, Tree};
+use crate::reclaim::Reclaim;
 
 const KINDS: [Kind; 6] = [
     Kind::Nix,
@@ -8,7 +9,8 @@ const KINDS: [Kind; 6] = [
     Kind::System,
     Kind::Mixed,
 ];
-const RECLAIMABLE: u8 = 0x80;
+const KIND_BITS: u32 = 3;
+const KIND_MASK: u8 = (1 << KIND_BITS) - 1;
 const LEAST_NODE_BYTES: usize = 5;
 
 impl Tree {
@@ -21,7 +23,11 @@ impl Tree {
             put_number(out, node.listed);
             let kind = KINDS.iter().position(|&kind| kind == node.kind);
             let kind = kind.expect("every kind is listed") as u8;
-            out.push(kind | if node.reclaimable { RECLAIMABLE } else { 0 });
+            let reclaim = node.reclaim.map_or(0, |reclaim| {
+                let position = Reclaim::ALL.iter().position(|&other| other == reclaim);
+                position.expect("every way to reclaim is listed") as u8 + 1
+            });
+            out.push(kind | reclaim << KIND_BITS);
         }
         out.extend(self.names.as_bytes());
     }
@@ -40,6 +46,10 @@ impl Tree {
             let bytes = take_number(&mut packed)?;
             let listed = take_number(&mut packed)?;
             let flags = take_byte(&mut packed)?;
+            let reclaim = match flags >> KIND_BITS {
+                0 => None,
+                position => Some(*Reclaim::ALL.get(usize::from(position) - 1)?),
+            };
             let name_end = name_start.checked_add(name_length)?;
             let first_child = next_child;
             next_child = next_child.checked_add(child_count)?;
@@ -53,8 +63,8 @@ impl Tree {
                 parent: None,
                 bytes,
                 listed,
-                kind: *KINDS.get(usize::from(flags & !RECLAIMABLE))?,
-                reclaimable: flags & RECLAIMABLE != 0,
+                kind: *KINDS.get(usize::from(flags & KIND_MASK))?,
+                reclaim,
             });
             name_start = name_end;
         }
@@ -115,7 +125,7 @@ mod tests {
         let user = items.add(home, "üser", 0);
         items.add(user, "largest", u64::MAX / 2);
         let build = items.add(user, "target", 300);
-        items.describe(build, Kind::Projects, true);
+        items.describe(build, Kind::Projects, Some(Reclaim::Trash));
         items.set_listed(build, 900);
         let pictures = items.add(ROOT_ITEM, "pictures", 0);
         items.add(pictures, "a", 127);
@@ -123,7 +133,7 @@ mod tests {
         Tree::new(&items, &[("/pictures".into(), Kind::Media)])
     }
 
-    type Described = (String, [u64; 2], Kind, bool, Option<NodeId>);
+    type Described = (String, [u64; 2], Kind, Option<Reclaim>, Option<NodeId>);
 
     fn describe(tree: &Tree) -> Vec<Described> {
         (0..tree.nodes.len() as u32)
@@ -131,7 +141,7 @@ mod tests {
                 let node = tree.node(NodeId(index));
                 let path = tree.path(NodeId(index));
                 let sizes = [node.bytes, node.listed];
-                (path, sizes, node.kind, node.reclaimable, node.parent)
+                (path, sizes, node.kind, node.reclaim, node.parent)
             })
             .collect()
     }
@@ -146,7 +156,7 @@ mod tests {
         let build = unpacked.find("/home/üser/target").unwrap();
         assert_eq!(unpacked.node(build).bytes, 300);
         assert_eq!(unpacked.node(build).listed, 900);
-        assert!(unpacked.node(build).reclaimable);
+        assert_eq!(unpacked.node(build).reclaim, Some(Reclaim::Trash));
     }
 
     #[test]

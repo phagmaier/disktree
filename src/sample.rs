@@ -3,6 +3,7 @@ use serde::Deserialize;
 
 use crate::{
     changes::Changes,
+    reclaim::Reclaim,
     scan::Usage,
     tree::{Items, Kind, ROOT_ITEM, Tree},
 };
@@ -20,7 +21,7 @@ struct SampleEntry {
     #[serde(default)]
     changed_gigabytes: f64,
     kind: Option<String>,
-    reclaim: Option<String>,
+    note: Option<String>,
 }
 
 pub fn usage(tree: &Tree) -> Usage {
@@ -65,10 +66,16 @@ fn add_children(
         if entry.children.is_some() {
             add_children(items, item, entry, gigabytes);
         } else {
-            let reclaimable = entry.reclaim.is_some_and(|group| group != "docker");
-            items.describe(item, kind_named(entry.kind.as_deref()), reclaimable);
+            let reclaim = entry.note.as_deref().map(reclaim_costing);
+            items.describe(item, kind_named(entry.kind.as_deref()), reclaim);
         }
     }
+}
+
+fn reclaim_costing(cost: &str) -> Reclaim {
+    let mut all = Reclaim::ALL.into_iter();
+    all.find(|reclaim| reclaim.cost() == cost)
+        .expect("the sample states a known cost")
 }
 
 fn bytes(gigabytes: f64) -> u64 {

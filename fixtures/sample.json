@@ -81,7 +81,7 @@
            "gigabytes": 2.3,
            "kind": "system",
            "reclaim": "trash",
-           "note": "Files you already deleted",
+           "note": "Can't be restored once the trash is emptied",
            "changed_gigabytes": 0.8
           },
           {

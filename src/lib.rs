@@ -7,6 +7,7 @@ mod map;
 pub mod motion;
 mod panel;
 mod path_bar;
+pub mod reclaim;
 pub mod sample;
 pub mod scan;
 mod stripes;

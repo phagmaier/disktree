@@ -135,12 +135,11 @@ impl Changes {
     pub fn highlight(&self, tree: &Tree) -> Highlight {
         let mut highlight = Highlight::default();
         for change in &self.listed {
-            if !change.is_deleted() {
-                highlight.whole.insert(change.nearest);
+            if change.is_deleted() {
+                highlight.lead_to(tree, change.nearest);
+            } else {
+                highlight.add(tree, change.nearest);
             }
-            highlight
-                .leading_there
-                .extend(tree.ancestry(change.nearest));
         }
         highlight
     }
@@ -153,6 +152,21 @@ pub struct Highlight {
 }
 
 impl Highlight {
+    pub fn of(tree: &Tree, nodes: impl Iterator<Item = NodeId>) -> Self {
+        let mut highlight = Self::default();
+        nodes.for_each(|node| highlight.add(tree, node));
+        highlight
+    }
+
+    fn add(&mut self, tree: &Tree, node: NodeId) {
+        self.whole.insert(node);
+        self.lead_to(tree, node);
+    }
+
+    fn lead_to(&mut self, tree: &Tree, node: NodeId) {
+        self.leading_there.extend(tree.ancestry(node));
+    }
+
     pub fn covers(&self, tree: &Tree, node: NodeId) -> bool {
         self.leading_there.contains(&node)
             || std::iter::successors(Some(node), |&node| tree.node(node).parent)

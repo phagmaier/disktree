@@ -37,8 +37,8 @@ use self::{
 };
 use crate::{
     changes::{Changes, Comparison},
-    kinds,
-    tree::{Items, Kind, ROOT_ITEM, Tree},
+    kinds, reclaim,
+    tree::{Contents, Items, Kind, ROOT_ITEM, Tree},
 };
 
 const SCANNER: &str = "/run/wrappers/bin/disktree-scan";
@@ -94,7 +94,7 @@ impl Scan {
             notify: Box::new(notify),
             stop: stop.clone(),
             scanner: scanner.clone(),
-            kinds: kinds::known_folders(&home()),
+            home: home(),
             mounts: host::mounts().unwrap_or_default(),
             store,
             started: to_the_second(Timestamp::now()),
@@ -147,7 +147,7 @@ struct Worker {
     notify: Box<dyn Fn() + Send + Sync>,
     stop: Arc<AtomicBool>,
     scanner: Arc<Mutex<Option<Child>>>,
-    kinds: Vec<(String, Kind)>,
+    home: PathBuf,
     mounts: Vec<Mount>,
     store: Store,
     started: Timestamp,
@@ -314,7 +314,7 @@ impl Worker {
         let usage = self.usage();
         let other = usage.used.saturating_sub(items.placed_bytes());
         let other = items.add(ROOT_ITEM, OTHER, other);
-        items.describe(other, Kind::System, false);
+        items.describe(other, Kind::System, None);
         self.finish(&items, usage, None);
         Ok(())
     }
@@ -384,7 +384,10 @@ impl Worker {
     }
 
     fn tree(&self, items: &Items) -> Tree {
-        Tree::new(items, &self.kinds)
+        let contents = Contents::new(items);
+        let kinds = kinds::find(&contents, &self.home);
+        let reclaimable = reclaim::find(&contents, &self.home);
+        Tree::described(&contents, &kinds, &reclaimable)
     }
 
     fn usage(&self) -> Usage {

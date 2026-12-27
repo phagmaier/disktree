@@ -57,7 +57,7 @@ fn update(folders: &[&str], progress: Progress, limits: Option<Limits>) -> Updat
         items.add(folder, "other file", 20_000_000_000);
     }
     let other = items.add(ROOT_ITEM, "Other", 5_000_000_000);
-    items.describe(other, Kind::System, false);
+    items.describe(other, Kind::System, None);
     Update {
         tree: Arc::new(Tree::new(&items, &[])),
         saved_on: None,
@@ -315,4 +315,18 @@ fn the_changed_tab_says_why_it_is_empty_until_there_is_a_comparison() {
     let list = "−80.0 GB\nSince the scan from 19 Dec 2020";
     assert!(text.contains(list), "{text}");
     assert!(text.contains("Deleted from"), "{text}");
+}
+
+#[test]
+fn the_reclaim_tab_says_whether_an_empty_list_is_final() {
+    let ctx = Context::default();
+    let mut app = App::scanning(&ctx, |_| idle_scan());
+    app.show_update(update(&["srv"], Progress::Scanning { share: None }, None));
+    shown_text(&mut app, &ctx);
+    app.show_reclaim(0.0);
+    let text = shown_text(&mut app, &ctx);
+    assert!(text.contains("Nothing found yet."), "{text}");
+    app.show_update(update(&["srv"], Progress::Finished, None));
+    let text = shown_text(&mut app, &ctx);
+    assert!(text.contains("Nothing to reclaim"), "{text}");
 }

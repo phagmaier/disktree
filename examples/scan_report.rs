@@ -2,6 +2,7 @@ use std::{env, fs, process::Command, time::Instant};
 
 use disktree::{
     changes::Comparison,
+    reclaim::Reclaimable,
     scan::{Progress, Scan, Store, Update},
     tree::Tree,
 };
@@ -63,6 +64,15 @@ fn main() {
             println!("{amount:>16}  {} {relation} {}", change.name, change.folder);
         }
         println!("{} smaller changes", changes.unlisted_count);
+    }
+    let Reclaimable { total, sections } = Reclaimable::in_tree(&tree);
+    println!("{total:>16}  reclaimable");
+    for section in sections {
+        println!("{:>16}  {}", section.bytes, section.group.title());
+        for (node, reclaim) in section.entries {
+            let bytes = tree.node(node).bytes;
+            println!("{bytes:>20}  {}  ({})", tree.path(node), reclaim.cost());
+        }
     }
     for path in paths {
         println!("{:>16}  {path}", size(&tree, &path));

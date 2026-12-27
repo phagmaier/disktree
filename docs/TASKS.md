@@ -4,20 +4,16 @@ Spec: [SPEC.md](SPEC.md)
 
 ## Status
 
-- Next: DT-007
-- Last done: DT-006
+- Next: DT-008
+- Last done: DT-007
 - To try a real scan without installing the module, build with `cargo build --release --workspace --bins --examples` and pass `scanner/run-with-access.sh` to the `scan_report`, `zoom_frames` or `launch_time` example. These add to the saved scans in `~/.local/state/disktree` unless `XDG_STATE_HOME` points elsewhere. The module's own check is `nix build .#checks.x86_64-linux.module`.
 
 ## M2 — Useful to browse
 
-- [ ] DT-007 — Kinds and the Reclaim tab
-  - Spec: Look and layout, Reclaim
-  - `src/kinds.rs` colours by a short list of known folders; everything else in the home folder counts as apps.
-  - A new tab goes in `src/tabs.rs`, its rows in a `Listing` in `src/panel.rs`, and its greying in `Highlight` (`src/changes.rs`), which `App::switch_to` sets.
-  - Done when: a `target` folder with no project marker is not offered; each entry states its cost; and Docker is shown but not counted.
-
 - [ ] DT-008 — Nix tab
-  - Spec: Nix
+  - Spec: Nix, Reclaim
+  - A new tab goes in `src/tabs.rs`, its rows in a `Listing` in `src/panel.rs`, and its greying in `Highlight` (`src/changes.rs`), which `App::switch_to` sets.
+  - The Reclaim tab already has an "Old Nix packages" group, filled only by the sample. Mark real packages with `Reclaim::OldPackages` and `Reclaim::UnusedPackages`, and link the group to the Nix tab.
   - Done when: a fixture where two old generations share a package proves the slider counts the set correctly, and protected generations can't be chosen.
 
 ## M3 — Safe cleanup
@@ -29,6 +25,8 @@ Spec: [SPEC.md](SPEC.md)
 - [ ] DT-010 — Cleanup list, review screen, trash, undo and empty trash
   - Spec: Cleanup · Depends on: DT-009
   - The map ignores Space until there is a list to add to. Its spoken description (`Map::describe`) leaves Space out too, and the details have no add button yet.
+  - `Tree` paths aren't always the folder to act on: a joined block such as `target/debug` names only the innermost folder, and names that aren't valid UTF-8 are altered.
+  - Removing one of two folders that share data, such as the pnpm store and a `node_modules`, frees less than its listed size.
   - Done when: DT-009's file tests pass and other file managers can restore what was trashed.
 
 - [ ] DT-011 — Remove old generations

@@ -25,7 +25,7 @@ Excluded: background services or timers, SSH and remote scanning, network shares
 - **Folder chains** with a single folder inside, such as `.local/share`, show as one block.
 - **Items too small to draw** still count toward their folder. Hovering or selecting a folder drawn with its contents says how many are missing and their total.
 - **Largest** lists the 14 biggest files in the open folder. Choosing one selects its block, opening the folder it is in when that block is too small to notice. If it is still too small to draw, the details say so.
-- **Colour means kind:** Nix `#5b8fe6`, apps and games `#d08a2a`, projects `#1f8f63`, media `#c45fa8`, system `#85838a`, mixed folders `#3a3a3f`. Diagonal stripes mean reclaimable. Red is only for the selection, the current tab and destructive or primary actions.
+- **Colour means kind:** Nix `#5b8fe6`, apps and games `#d08a2a`, projects `#1f8f63`, media `#c45fa8`, system `#85838a`, mixed folders `#3a3a3f`. Known folders in the home folder have a fixed kind. Any other visible folder that holds `.git` or a project marker counts as projects, and the rest as apps. Diagonal stripes mean reclaimable. Red is only for the selection, the current tab and destructive or primary actions.
 - **Other tokens** (surfaces, text, Archivo, square corners, no shadows) follow the Hermes design spec, `~/Hermes/docs/SPEC.md`, Design tokens. Colours come from the published Hermes theme when it is present, with these values built in as the fallback.
 - **Tabs:** Changed and Reclaim move to the whole disk and grey out unrelated blocks. Nix opens the store.
 - **Narrow windows:** below 1000 px wide, the side panel moves under the map.
@@ -57,9 +57,9 @@ Excluded: background services or timers, SSH and remote scanning, network shares
 
 ### Reclaim
 
-Groups things that can go without losing the user's own work. Every entry says what removing it costs.
+Groups things that can go without losing the user's own work. Every entry says what removing it costs, and so do the details and the hover text of its block. In narrow windows the details leave it out to keep room for the list. Each group lists its 12 largest entries and counts the rest with their total.
 
-- **Build folders:** recognised by their project marker, such as `target` beside `Cargo.toml` or `node_modules` beside `package.json`. The name alone is not enough.
+- **Build folders:** recognised by their project marker, such as `target` beside `Cargo.toml` or `node_modules` beside `package.json`. The name alone is not enough. Hidden folders directly in the home folder are skipped, because the `node_modules` of an installed app can't be rebuilt.
 - **Caches:** a fixed list of known locations, such as `~/.cache/*`, the Cargo registry and Steam's shader cache.
 - **Old Nix packages:** links to the Nix tab.
 - **Trash:** its current size.

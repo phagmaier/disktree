@@ -9,7 +9,7 @@ const PROJECTS_HEADER: Pos2 = pos2(850.0, 189.0);
 const HADES_FILE: Pos2 = pos2(200.0, 400.0);
 const WHOLE_DISK: Pos2 = pos2(60.0, 153.0);
 const WIDE: [f32; 2] = [1440.0, 900.0];
-const STOPS_BEFORE_ROWS: usize = 2 + 1 + 2;
+const STOPS_BEFORE_ROWS: usize = 2 + 1 + 3;
 const DIM: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x32);
 const INK: Color32 = Color32::from_rgb(0xe8, 0xe6, 0xe1);
 const RED: Color32 = Color32::from_rgb(0xff, 0x4a, 0x3d);
@@ -114,6 +114,25 @@ impl Session {
                 _ => None,
             })
             .collect()
+    }
+
+    fn striped_blocks(&self) -> Vec<Rect> {
+        self.shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn block_label(&self, name: &str) -> Pos2 {
+        let label = self
+            .texts()
+            .into_iter()
+            .find(|(text, rect)| text == name && rect.right() < WIDE[0] - 372.0);
+        let (_, label) = label.unwrap_or_else(|| panic!("{name} has no block"));
+        label.center()
     }
 
     fn texts(&self) -> Vec<(String, Rect)> {
@@ -412,13 +431,9 @@ fn the_changed_tab_shows_the_whole_disk_and_greys_out_unrelated_blocks() {
     assert_eq!(listed[..expected.len()], expected);
 
     let is_dimmed = |session: &Session, name: &str| {
-        let label = session
-            .texts()
-            .into_iter()
-            .find(|(text, rect)| text == name && rect.right() < WIDE[0] - 372.0);
-        let (_, label) = label.unwrap_or_else(|| panic!("{name} has no block"));
+        let label = session.block_label(name);
         let mut dimmed = session.dimmed_blocks().into_iter();
-        dimmed.any(|block| block.contains(label.center()))
+        dimmed.any(|block| block.contains(label))
     };
     session
         .app
@@ -440,11 +455,12 @@ fn the_changed_tab_shows_the_whole_disk_and_greys_out_unrelated_blocks() {
 #[test]
 fn tabs_and_their_rows_work_from_the_keyboard() {
     let mut session = Session::with(WIDE, Motion::reduced());
-    for _ in 0..STOPS_BEFORE_ROWS {
+    for _ in 0..STOPS_BEFORE_ROWS - 1 {
         session.press(Key::Tab);
     }
     assert_eq!(session.press(Key::Space), "/");
     session.position_of("+20.2 GB");
+    session.press(Key::Tab);
     session.press(Key::Tab);
     session.press(Key::Enter);
     let selected = session.selected().unwrap();
@@ -468,4 +484,61 @@ fn a_block_tells_how_much_it_changed() {
     let texts = session.texts();
     let is_change = |(text, _): &(String, Rect)| text.starts_with("+7.4 GB since 19 Dec");
     assert!(texts.iter().any(is_change), "{texts:?}");
+}
+
+#[test]
+fn the_reclaim_tab_states_each_cost_and_leaves_docker_out_of_the_total() {
+    let mut session = Session::with([1440.0, 3000.0], Motion::reduced());
+    let tab = session.position_of("Reclaim").center();
+    assert_eq!(session.click(tab), "/");
+    session.settle();
+    let panel: Vec<_> = session
+        .texts()
+        .into_iter()
+        .filter(|(_, rect)| rect.left() > WIDE[0] - 372.0)
+        .map(|(text, _)| text)
+        .collect();
+    let total = "34.2 GB";
+    assert!(panel.contains(&total.to_owned()), "{panel:?}");
+    let legend = session.texts();
+    let safe = legend
+        .iter()
+        .position(|(text, _)| text == "Safe to reclaim");
+    assert_eq!(legend[safe.unwrap() + 1].0, total);
+    for expected in [
+        "Build folders, 9.3 GB",
+        "tern/target",
+        "Next build takes a few minutes",
+        "photo-tools/node_modules",
+        "Reinstalled with pnpm install",
+        "Docker, 6.3 GB",
+        "Shown only. Use docker image prune",
+        "Can't be restored once the trash is emptied",
+    ] {
+        assert!(
+            panel.contains(&expected.to_owned()),
+            "{expected}: {panel:?}"
+        );
+    }
+
+    let is_among = |blocks: Vec<Rect>, name: &str| {
+        let label = session.block_label(name);
+        blocks.iter().any(|block| block.contains(label))
+    };
+    for (name, is_striped, is_dimmed) in [
+        ("registry", true, false),
+        ("docker", false, false),
+        ("Hades II", false, true),
+    ] {
+        assert_eq!(
+            is_among(session.striped_blocks(), name),
+            is_striped,
+            "{name}"
+        );
+        assert_eq!(is_among(session.dimmed_blocks(), name), is_dimmed, "{name}");
+    }
+
+    session.click(session.position_of("tern/target").center());
+    let selected = session.selected().unwrap();
+    assert_eq!(selected, "/home/phagmaier/Projects/tern/target");
 }
