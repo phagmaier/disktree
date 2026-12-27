@@ -5,13 +5,14 @@ use std::{
 };
 
 use eframe::egui::{
-    Color32, CursorIcon, EventFilter, Galley, Id, Key, Modifiers, Painter, Pos2, Rect, Role, Sense,
-    Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, emath::GuiRounding, epaint::RectShape, pos2,
-    vec2,
+    Color32, CursorIcon, Event, EventFilter, Galley, Id, Key, Modifiers, Painter, Pos2, Rect, Role,
+    Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, emath::GuiRounding, epaint::RectShape,
+    pos2, vec2,
 };
 
 use crate::{
     changes::{Changes, Highlight},
+    cleanup_list::CleanupList,
     format,
     layout::{Layout, Undrawn},
     panel::Reaction,
@@ -50,6 +51,7 @@ pub enum Request {
     GoUp,
     Select(NodeId),
     Reveal(NodeId),
+    Toggle(NodeId),
 }
 
 #[derive(Clone, Copy)]
@@ -147,6 +149,7 @@ impl Map {
         tree: &Tree,
         stripes: &Stripes,
         highlight: Option<&Highlight>,
+        list: &CleanupList,
         area: Rect,
     ) -> Option<Request> {
         if area.size() != self.size {
@@ -182,6 +185,7 @@ impl Map {
                 rect,
                 moving,
                 is_dimmed: highlight.is_some_and(|highlight| !highlight.covers(tree, node)),
+                is_listed: !frame.cell.open && list.covers(tree, node),
             };
             block.paint(&frame, stripes, origin);
             let is_due = !moving || labelled_before.contains(&node) || spent < NEW_LABEL_TIME;
@@ -240,7 +244,8 @@ impl Map {
         );
         format!(
             "Disk map of {place}, {selected}. \
-             Arrow keys move, Enter opens, Backspace goes up."
+             Arrow keys move, Enter opens, Backspace goes up, \
+             Space adds to or removes from the cleanup list."
         )
     }
 
@@ -255,6 +260,9 @@ impl Map {
         }
         if pressed(Key::Enter) {
             return self.selected.map(|node| activate(tree, node));
+        }
+        if is_first_press(ui, Key::Space) && pressed(Key::Space) {
+            return self.selected.map(Request::Toggle);
         }
         if pressed(Key::ArrowRight) || pressed(Key::ArrowDown) {
             return self.sibling(tree, 1).map(Request::Select);
@@ -388,6 +396,14 @@ impl Map {
     }
 }
 
+fn is_first_press(ui: &Ui, wanted: Key) -> bool {
+    ui.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(event, Event::Key { key, pressed: true, repeat: false, .. } if *key == wanted)
+        })
+    })
+}
+
 fn activate(tree: &Tree, node: NodeId) -> Request {
     if tree.node(node).has_children() {
         Request::Open(node)
@@ -403,6 +419,7 @@ struct Block<'a> {
     rect: Rect,
     moving: bool,
     is_dimmed: bool,
+    is_listed: bool,
 }
 
 impl Block<'_> {
@@ -412,6 +429,11 @@ impl Block<'_> {
         }
         if frame.cell.open {
             self.fill(self.painter, self.rect, SURFACE, Stroke::new(1.0, LINE));
+            return;
+        }
+        if self.is_listed {
+            let edge = Stroke::new(1.0, kind_color(self.node.kind));
+            self.fill(self.painter, self.rect, SURFACE, edge);
             return;
         }
         self.fill(self.painter, self.rect, self.color(DIM), Stroke::NONE);
@@ -429,7 +451,7 @@ impl Block<'_> {
     }
 
     fn has_stripes(&self) -> bool {
-        self.node.is_offered() && !self.is_dimmed
+        self.node.is_offered() && !self.is_dimmed && !self.is_listed
     }
 
     fn has_label(&self, frame: &Frame) -> bool {
@@ -501,7 +523,9 @@ impl Block<'_> {
     fn label_block(&self) {
         let (width, height) = (self.rect.width(), self.rect.height());
         let painter = self.painter;
-        let color = if self.is_dimmed {
+        let color = if self.is_listed {
+            INK
+        } else if self.is_dimmed {
             MID
         } else if self.node.kind == Kind::Mixed {
             INK
@@ -556,6 +580,12 @@ impl Block<'_> {
         let amount = text::measure(painter, &amount, amount_style(size));
         if amount.size().x <= room && height > padding * 2.0 + 16.0 + size * 0.8 {
             write(amount, left, top + 17.0 + size * 0.86, size * 0.9);
+        }
+        if self.is_listed
+            && height > padding * 2.0 + 48.0 + size
+            && let Some(note) = text::fit(painter, "In cleanup list", SHORT_SIZE, room)
+        {
+            write(note, left, self.rect.bottom() - padding - 2.0, 12.5);
         }
     }
 }

@@ -1,0 +1,37 @@
+use std::sync::Arc;
+
+use crate::{
+    changes::Comparison,
+    nix::Nix,
+    tree::{Move, Tree},
+};
+
+pub struct Findings {
+    pub tree: Arc<Tree>,
+    pub comparison: Comparison,
+    pub nix: Nix,
+}
+
+impl Findings {
+    pub fn after(&self, moves: &[Move], trash: &str) -> Self {
+        let (tree, renumbering) = self.tree.after(moves, trash);
+        let comparison = match &self.comparison {
+            Comparison::Pending => Comparison::Pending,
+            Comparison::Missing => Comparison::Missing,
+            Comparison::Found(changes) => {
+                Comparison::Found(changes.after(moves, &tree, &renumbering))
+            }
+        };
+        let nix = match &self.nix {
+            Nix::Pending => Nix::Pending,
+            Nix::Absent => Nix::Absent,
+            Nix::Unknown(reason) => Nix::Unknown(reason.clone()),
+            Nix::Found(store) => Nix::Found(store.renumbered(&renumbering)),
+        };
+        Self {
+            tree: Arc::new(tree),
+            comparison,
+            nix,
+        }
+    }
+}

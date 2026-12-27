@@ -30,6 +30,7 @@
         };
         cargoLock.lockFile = ./Cargo.lock;
         nativeBuildInputs = [ pkgs.pkg-config ];
+        nativeCheckInputs = [ pkgs.btrfs-progs pkgs.util-linux ];
         buildInputs = [ pkgs.sqlite ];
         cargoBuildFlags = [ "--workspace" "--bins" "--examples" ];
         cargoTestFlags = [ "--workspace" ];

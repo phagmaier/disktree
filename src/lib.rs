@@ -1,6 +1,10 @@
 pub mod app;
+mod button;
 pub mod changes;
+mod cleaner;
 pub mod cleanup;
+mod cleanup_list;
+mod findings;
 mod format;
 pub mod hold;
 mod kinds;
@@ -11,6 +15,7 @@ pub mod nix;
 mod panel;
 mod path_bar;
 pub mod reclaim;
+mod review;
 pub mod sample;
 pub mod scan;
 mod stripes;

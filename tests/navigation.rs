@@ -9,7 +9,8 @@ const PROJECTS_HEADER: Pos2 = pos2(850.0, 189.0);
 const HADES_FILE: Pos2 = pos2(200.0, 400.0);
 const WHOLE_DISK: Pos2 = pos2(60.0, 153.0);
 const WIDE: [f32; 2] = [1440.0, 900.0];
-const STOPS_BEFORE_ROWS: usize = 2 + 1 + 4;
+const STOPS_BEFORE_MAP: usize = 1 + 2;
+const STOPS_BEFORE_ROWS: usize = STOPS_BEFORE_MAP + 1 + 4;
 const DIM: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x32);
 const INK: Color32 = Color32::from_rgb(0xe8, 0xe6, 0xe1);
 const RED: Color32 = Color32::from_rgb(0xff, 0x4a, 0x3d);
@@ -240,7 +241,7 @@ fn every_tab_stop_shows_where_the_focus_is() {
 #[test]
 fn the_map_keeps_its_keys_while_it_has_the_focus() {
     let mut session = Session::open();
-    for _ in 0..3 {
+    for _ in 0..=STOPS_BEFORE_MAP {
         session.press(Key::Tab);
     }
     let map = session.ctx.memory(|memory| memory.focused());
@@ -577,10 +578,7 @@ fn the_nix_tab_opens_the_store_and_the_slider_says_what_each_choice_frees() {
     assert!(!is_dimmed(&session, "Not used by anything"));
     assert!(is_dimmed(&session, "chromium"));
 
-    let folders_in_path = 2;
-    let map = 1;
-    let tabs = 4;
-    for _ in 0..folders_in_path + map + tabs + 1 {
+    for _ in 0..=STOPS_BEFORE_ROWS {
         session.press(Key::Tab);
     }
     assert!(session.outlines(INK).iter().any(is_slider));

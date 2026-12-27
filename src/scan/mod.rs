@@ -145,6 +145,11 @@ pub fn home() -> PathBuf {
     env::home_dir().unwrap_or_else(|| "/".into())
 }
 
+pub fn current_usage() -> Usage {
+    let mounts = host::mounts().unwrap_or_default();
+    Usage::of_root(&mounts).unwrap_or_default()
+}
+
 fn to_the_second(time: Timestamp) -> Timestamp {
     Timestamp::from_second(time.as_second()).unwrap_or(time)
 }

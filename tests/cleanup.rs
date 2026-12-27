@@ -167,7 +167,6 @@ fn problem_with<'a>(skipped: &'a [Skipped], path: &Path) -> &'a Problem {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn a_reviewed_item_moves_to_the_trash_with_a_record_of_where_it_was() {
     let (_folder, place) = temporary();
     let letter = place.file("Documents/letter");
@@ -188,7 +187,6 @@ fn a_reviewed_item_moves_to_the_trash_with_a_record_of_where_it_was() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn anything_outside_the_home_folder_is_refused() {
     let (_folder, place) = temporary();
     let outside = write(place.outside("file"), "");
@@ -201,7 +199,6 @@ fn anything_outside_the_home_folder_is_refused() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn the_home_folder_itself_is_refused() {
     let (_folder, place) = temporary();
     place.folder("Documents");
@@ -212,7 +209,6 @@ fn the_home_folder_itself_is_refused() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn the_settings_app_data_and_key_folders_are_refused() {
     let (_folder, place) = temporary();
     for path in [".config", ".local", ".local/share", ".ssh", ".gnupg"] {
@@ -222,7 +218,6 @@ fn the_settings_app_data_and_key_folders_are_refused() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn everything_inside_the_key_folders_is_refused() {
     let (_folder, place) = temporary();
     for path in [".ssh/id_ed25519", ".gnupg/private-keys-v1.d/key"] {
@@ -235,7 +230,6 @@ fn everything_inside_the_key_folders_is_refused() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn the_trash_folder_and_everything_in_it_are_refused() {
     let (_folder, place) = temporary();
     let trashed = place.file(&format!("{TRASH}/files/old"));
@@ -246,7 +240,6 @@ fn the_trash_folder_and_everything_in_it_are_refused() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn a_nested_subvolume_what_is_in_it_and_every_folder_around_it_are_refused() {
     let (_folder, place) = temporary();
     let subvolume = place.subvolume("Projects/deep/subvolume");
@@ -258,7 +251,6 @@ fn a_nested_subvolume_what_is_in_it_and_every_folder_around_it_are_refused() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn a_mounted_folder_what_is_in_it_and_every_folder_around_it_are_refused() {
     let test = "a_mounted_folder_what_is_in_it_and_every_folder_around_it_are_refused";
     with_private_mounts(test, |place| {
@@ -272,7 +264,6 @@ fn a_mounted_folder_what_is_in_it_and_every_folder_around_it_are_refused() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn an_item_reached_through_a_link_is_refused() {
     let (_folder, place) = temporary();
     write(place.outside("file"), "");
@@ -282,7 +273,6 @@ fn an_item_reached_through_a_link_is_refused() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn a_folder_that_gained_a_nested_subvolume_after_the_review_is_refused() {
     let (_folder, place) = temporary();
     let projects = place.folder("Projects/deep").parent().unwrap().to_owned();
@@ -300,7 +290,6 @@ fn a_folder_that_gained_a_nested_subvolume_after_the_review_is_refused() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn trashing_a_link_moves_the_link_and_leaves_what_it_points_to() {
     let (_folder, place) = temporary();
     let target = write(place.outside("file"), "kept");
@@ -316,7 +305,6 @@ fn trashing_a_link_moves_the_link_and_leaves_what_it_points_to() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn an_item_replaced_since_the_review_is_skipped_and_named_while_the_rest_moves() {
     let (_folder, place) = temporary();
     let same_name = place.file("same-name");
@@ -345,7 +333,6 @@ fn an_item_replaced_since_the_review_is_skipped_and_named_while_the_rest_moves()
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn an_item_edited_since_the_review_is_skipped_and_named_while_the_rest_moves() {
     let (_folder, place) = temporary();
     let report = place.file("report");
@@ -368,7 +355,6 @@ fn an_item_edited_since_the_review_is_skipped_and_named_while_the_rest_moves() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn an_item_gone_since_the_review_is_named_while_the_rest_moves() {
     let (_folder, place) = temporary();
     let report = place.file("report");
@@ -382,7 +368,6 @@ fn an_item_gone_since_the_review_is_named_while_the_rest_moves() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn a_folder_swapped_for_a_link_since_the_review_never_leads_outside_home() {
     let (_folder, place) = temporary();
     let report = place.file("Downloads/report");
@@ -402,7 +387,6 @@ fn a_folder_swapped_for_a_link_since_the_review_never_leads_outside_home() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn a_failed_move_leaves_the_item_in_place_and_says_why_while_the_rest_moves() {
     let (_folder, place) = temporary();
     let locked = place.file("locked/file");
@@ -422,7 +406,6 @@ fn a_failed_move_leaves_the_item_in_place_and_says_why_while_the_rest_moves() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn a_trash_on_another_subvolume_is_never_filled_by_copying_and_deleting() {
     let (_folder, place) = temporary();
     let letter = place.file("letter");
@@ -439,7 +422,6 @@ fn a_trash_on_another_subvolume_is_never_filled_by_copying_and_deleting() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn a_trash_folder_that_is_really_a_link_is_neither_filled_nor_emptied() {
     let (_folder, place) = temporary();
     let letter = place.file("letter");
@@ -456,7 +438,6 @@ fn a_trash_folder_that_is_really_a_link_is_neither_filled_nor_emptied() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn an_item_never_replaces_another_of_the_same_name_in_the_trash() {
     let (_folder, place) = temporary();
     let first = place.file("one/notes");
@@ -475,7 +456,6 @@ fn an_item_never_replaces_another_of_the_same_name_in_the_trash() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn undo_puts_items_back_but_never_over_something_newer() {
     let (_folder, place) = temporary();
     let letter = place.file("letter");
@@ -496,7 +476,6 @@ fn undo_puts_items_back_but_never_over_something_newer() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn emptying_the_trash_removes_links_but_not_what_they_point_to() {
     let (_folder, place) = temporary();
     let target = write(place.outside("file"), "kept");
@@ -514,7 +493,6 @@ fn emptying_the_trash_removes_links_but_not_what_they_point_to() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn emptying_the_trash_only_removes_what_was_reviewed() {
     let (_folder, place) = temporary();
     let letter = place.file("letter");
@@ -540,7 +518,6 @@ fn emptying_the_trash_only_removes_what_was_reviewed() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn emptying_the_trash_leaves_a_mounted_folder_inside_it_alone() {
     let test = "emptying_the_trash_leaves_a_mounted_folder_inside_it_alone";
     with_private_mounts(test, |place| {

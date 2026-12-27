@@ -131,7 +131,6 @@ fn key_event(key: Key, pressed: bool) -> Event {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn holding_the_pointer_for_a_second_and_a_half_confirms_once() {
     let mut session = Session::open();
     session.press_pointer(BUTTON);
@@ -144,7 +143,6 @@ fn holding_the_pointer_for_a_second_and_a_half_confirms_once() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn holding_space_for_a_second_and_a_half_confirms_once() {
     let mut session = Session::with_button_focused();
     session.press(Key::Space);
@@ -157,7 +155,6 @@ fn holding_space_for_a_second_and_a_half_confirms_once() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn clicking_or_tapping_space_does_nothing_however_often() {
     let mut session = Session::with_button_focused();
     for _ in 0..40 {
@@ -171,7 +168,6 @@ fn clicking_or_tapping_space_does_nothing_however_often() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn letting_go_early_starts_the_next_hold_from_zero() {
     let mut session = Session::with_button_focused();
     for _ in 0..2 {
@@ -187,7 +183,6 @@ fn letting_go_early_starts_the_next_hold_from_zero() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn enter_does_nothing_even_when_held() {
     let mut session = Session::with_button_focused();
     session.press(Key::Enter);
@@ -198,7 +193,6 @@ fn enter_does_nothing_even_when_held() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn leaving_the_button_cancels_and_coming_back_does_not_resume() {
     let mut session = Session::open();
     session.press_pointer(BUTTON);
@@ -212,7 +206,6 @@ fn leaving_the_button_cancels_and_coming_back_does_not_resume() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn moving_the_keyboard_focus_away_cancels() {
     let mut session = Session::with_button_focused();
     session.press(Key::Space);
@@ -225,7 +218,6 @@ fn moving_the_keyboard_focus_away_cancels() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn switching_to_another_window_cancels_and_coming_back_does_not_resume() {
     let mut session = Session::open();
     session.press_pointer(BUTTON);
@@ -245,7 +237,6 @@ fn switching_to_another_window_cancels_and_coming_back_does_not_resume() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn a_press_that_began_elsewhere_does_not_count() {
     let mut session = Session::open();
     session.press_pointer(NEIGHBOUR);
@@ -257,7 +248,6 @@ fn a_press_that_began_elsewhere_does_not_count() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn a_click_during_a_freeze_is_not_mistaken_for_a_hold() {
     let mut session = Session::with_button_focused();
     session.press_pointer(BUTTON);
@@ -270,7 +260,6 @@ fn a_click_during_a_freeze_is_not_mistaken_for_a_hold() {
 }
 
 #[test]
-#[ignore = "DT-010"]
 fn a_button_switched_off_while_an_action_runs_needs_a_new_press_afterwards() {
     let mut session = Session::open();
     session.press_pointer(BUTTON);

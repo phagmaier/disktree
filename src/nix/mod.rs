@@ -15,7 +15,7 @@ pub use self::{
 };
 use crate::{
     changes::Highlight,
-    tree::{Contents, Items, NodeId, Tree},
+    tree::{Contents, Items, NodeId, Renumbering, Tree},
 };
 
 pub const STORE: &str = "/nix/store";
@@ -111,6 +111,18 @@ impl Store {
             sizes: sizes.into_iter().collect(),
             shares: shares.into_iter().collect(),
             packages,
+        }
+    }
+
+    pub fn renumbered(&self, renumbering: &Renumbering) -> Self {
+        let packages = self.packages.iter();
+        Self {
+            generations: self.generations.clone(),
+            shares: self.shares.clone(),
+            sizes: self.sizes.clone(),
+            packages: packages
+                .filter_map(|&(package, stay)| Some((renumbering.now(package)?, stay)))
+                .collect(),
         }
     }
 

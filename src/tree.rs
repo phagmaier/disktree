@@ -1,7 +1,9 @@
 mod packed;
+mod rearranged;
 
 use std::{cmp::Reverse, collections::BinaryHeap, ops::Range, path::Path};
 
+pub use self::rearranged::{Move, Renumbering};
 use crate::reclaim::Reclaim;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -113,6 +115,17 @@ impl Items {
         let item = &mut self.list[item as usize];
         item.kind = Some(kind);
         item.reclaim = reclaim;
+    }
+
+    fn place(&mut self, item: u32, parent: u32, name: &str) {
+        let name_start = self.names.len() as u32;
+        self.names.push_str(name);
+        let link = Link {
+            parent,
+            name_start,
+            name_length: name.len() as u32,
+        };
+        self.move_to(item, link);
     }
 
     pub fn placed_bytes(&self) -> u64 {
@@ -273,6 +286,14 @@ impl Tree {
         kinds: &[(String, Kind)],
         reclaimable: &[(String, Reclaim)],
     ) -> Self {
+        Self::with_sources(contents, kinds, reclaimable).0
+    }
+
+    fn with_sources(
+        contents: &Contents,
+        kinds: &[(String, Kind)],
+        reclaimable: &[(String, Reclaim)],
+    ) -> (Self, Vec<u32>) {
         let Contents { items, children } = contents;
         let sizes = sizes(&items.list, children);
         let mut tree = Self {
@@ -335,7 +356,7 @@ impl Tree {
             }
         }
         tree.spread_reclaim();
-        tree
+        (tree, sources)
     }
 
     fn spread_reclaim(&mut self) {

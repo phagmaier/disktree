@@ -1,0 +1,529 @@
+use std::{path::Path, sync::Arc};
+
+use eframe::egui::{Context, Rect, Ui};
+
+use super::App;
+use crate::{
+    cleaner::{
+        self, Action, Answer, Chosen, History, Notice, Outcome, Survey, Task, Wanted, items_counted,
+    },
+    cleanup::Home,
+    cleanup_list::CleanupList,
+    format,
+    panel::ListChange,
+    reclaim::{Group, Reclaim},
+    review::{Choice, Item, Review, TrashContents, View},
+};
+
+const OWN_FILES: &str = "Your own files. Not recreated automatically.";
+
+#[derive(Default)]
+pub struct Cleaning {
+    actor: Option<Arc<Home>>,
+    pub list: CleanupList,
+    pub history: History,
+    notice: Notice,
+    page: Option<Page>,
+    running: Option<Task<Outcome>>,
+}
+
+struct Page {
+    review: Review,
+    survey: Option<Survey>,
+    looking: Option<Task<Survey>>,
+    is_outdated: bool,
+}
+
+pub enum HeaderButton {
+    Nothing,
+    Trash(u64),
+    Cleanup(u64),
+}
+
+impl HeaderButton {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Nothing => "Cleanup list is empty".to_owned(),
+            Self::Trash(bytes) => format!("Review trash, {}", format::size(*bytes)),
+            Self::Cleanup(bytes) => format!("Review cleanup, {}", format::size(*bytes)),
+        }
+    }
+}
+
+impl App {
+    pub fn acting_in(mut self, home: Home) -> Self {
+        self.home = Arc::new(home);
+        self.cleaning.actor = Some(self.home.clone());
+        self
+    }
+
+    pub fn is_reviewing(&self) -> bool {
+        self.cleaning.page.is_some()
+    }
+
+    pub fn is_cleaning(&self) -> bool {
+        self.cleaning.running.is_some()
+    }
+
+    pub fn cleanup_paths(&self) -> Vec<String> {
+        let entries = self.cleaning.list.entries().iter();
+        entries.map(|entry| entry.path.clone()).collect()
+    }
+
+    pub(super) fn header_button(&self) -> HeaderButton {
+        let trash = self.reclaimable.group_bytes(Group::Trash);
+        if !self.cleaning.list.is_empty() {
+            HeaderButton::Cleanup(self.cleaning.list.total(&self.shown.tree))
+        } else if trash > 0 || !self.cleaning.history.undoable.is_empty() {
+            HeaderButton::Trash(trash)
+        } else {
+            HeaderButton::Nothing
+        }
+    }
+
+    pub(super) fn change_list(&mut self, change: ListChange) {
+        let (tree, home) = (&self.shown.tree, &self.home);
+        let list = &mut self.cleaning.list;
+        match change {
+            ListChange::Add(nodes) => {
+                nodes
+                    .into_iter()
+                    .for_each(|node| list.add(tree, home, node));
+            }
+            ListChange::Remove(nodes) => nodes.into_iter().for_each(|node| list.remove(node)),
+        }
+    }
+
+    pub(super) fn open_review(&mut self, ctx: &Context) {
+        self.cleaning.notice = Notice::default();
+        self.cleaning.page = Some(Page {
+            review: Review::default(),
+            survey: None,
+            looking: self.look(ctx),
+            is_outdated: false,
+        });
+    }
+
+    pub(super) fn outdate_review(&mut self) {
+        if let Some(page) = &mut self.cleaning.page {
+            page.is_outdated = true;
+        }
+    }
+
+    pub(super) fn refresh_review(&mut self, ctx: &Context) {
+        let is_outdated = |page: &Page| page.is_outdated;
+        if !self.is_scanned() || !self.cleaning.page.as_ref().is_some_and(is_outdated) {
+            return;
+        }
+        let looking = self.look(ctx);
+        if let Some(page) = &mut self.cleaning.page {
+            page.survey = None;
+            page.looking = looking;
+            page.is_outdated = false;
+        }
+    }
+
+    fn look(&self, ctx: &Context) -> Option<Task<Survey>> {
+        let home = self.cleaning.actor.clone()?;
+        let ctx = ctx.clone();
+        let notify = move || ctx.request_repaint();
+        Some(cleaner::survey(home, self.wanted(), notify))
+    }
+
+    fn wanted(&self) -> Vec<Wanted> {
+        let tree = &self.shown.tree;
+        let wanted = |entry: &crate::cleanup_list::Entry| {
+            let node = tree.node(entry.node);
+            let parent = node
+                .parent
+                .map_or_else(String::new, |parent| tree.path(parent));
+            Wanted {
+                shown: entry.path.clone(),
+                steps_before: parent.split('/').filter(|step| !step.is_empty()).count(),
+                is_reclaimable: node.reclaim.is_some(),
+            }
+        };
+        self.cleaning.list.entries().iter().map(wanted).collect()
+    }
+
+    pub(super) fn take_answers(&mut self) {
+        if let Some(page) = &mut self.cleaning.page
+            && let Some(looking) = &page.looking
+        {
+            match looking.answer() {
+                Answer::Pending => {}
+                Answer::Ready(survey) => {
+                    page.survey = Some(survey);
+                    page.looking = None;
+                }
+                Answer::Lost => {
+                    page.looking = None;
+                    self.cleaning.notice.text = "Checking these items failed.".to_owned();
+                }
+            }
+        }
+        match self.cleaning.running.as_ref().map(Task::answer) {
+            None | Some(Answer::Pending) => {}
+            Some(Answer::Ready(outcome)) => self.finish(outcome),
+            Some(Answer::Lost) => {
+                self.cleaning.running = None;
+                self.cleaning.history.undoable.clear();
+                self.cleaning.notice.text =
+                    "The cleanup stopped unexpectedly. Scan again to see what changed.".to_owned();
+            }
+        }
+    }
+
+    fn finish(&mut self, outcome: Outcome) {
+        self.cleaning.running = None;
+        self.cleaning.history = outcome.history;
+        self.cleaning.notice = outcome.notice;
+        for path in &outcome.trashed {
+            self.cleaning.list.remove_path(path);
+        }
+        if let Some(page) = &mut self.cleaning.page {
+            page.survey = Some(outcome.survey);
+        }
+        self.usage = outcome.usage;
+        self.shown = outcome.findings;
+        self.show_new_tree();
+    }
+
+    pub(super) fn show_review(&mut self, ui: &mut Ui, area: Rect) {
+        let Some(mut page) = self.cleaning.page.take() else {
+            return;
+        };
+        let items = self.items(page.survey.as_ref());
+        let is_busy = self.is_cleaning();
+        let survey = page.survey.as_ref();
+        let movable = items.iter().filter(|(_, is_refused)| !is_refused).count();
+        let items: Vec<_> = items.into_iter().map(|(item, _)| item).collect();
+        let waiting = if self.cleaning.actor.is_none() {
+            Some("This window only shows sample data, so nothing can be removed.")
+        } else if !self.is_scanned() {
+            Some("Ready when this scan finishes.")
+        } else if is_busy {
+            None
+        } else if survey.is_none() && page.looking.is_some() {
+            Some("Checking these items before anything can be removed.")
+        } else if survey.is_none() {
+            Some("These items couldn't be checked, so nothing can be removed.")
+        } else {
+            None
+        };
+        let view = View {
+            total: format::size(self.cleaning.list.total(&self.shown.tree)),
+            items: &items,
+            movable,
+            trash: self.trash_contents(survey),
+            notice: &self.cleaning.notice,
+            undoable: self.cleaning.history.undoable.last().map_or(0, Vec::len),
+            waiting,
+            is_busy,
+        };
+        let choice = page.review.show(ui, &view, area);
+        let can_act = !is_busy && waiting.is_none();
+        if choice.is_some() {
+            ui.ctx().request_repaint();
+        }
+        match choice {
+            Some(Choice::Back) => return,
+            Some(Choice::Keep(path)) if !is_busy => self.cleaning.list.remove_path(&path),
+            Some(Choice::Undo) if can_act => {
+                let count = view.undoable;
+                self.start(
+                    Action::Undo,
+                    format!("Putting back {}.", items_counted(count)),
+                    ui.ctx(),
+                );
+            }
+            Some(Choice::Trash) if can_act => {
+                let chosen = self.chosen(survey);
+                let text = format!("Moving {} to the trash.", items_counted(chosen.len()));
+                self.start(Action::Trash(chosen), text, ui.ctx());
+            }
+            Some(Choice::Empty) if can_act => {
+                if let Some(Ok(trash)) = survey.map(|survey| &survey.trash) {
+                    let text = "Emptying the trash. This can take a few minutes.".to_owned();
+                    self.start(Action::Empty(trash.clone()), text, ui.ctx());
+                }
+            }
+            _ => {}
+        }
+        self.cleaning.page = Some(page);
+    }
+
+    fn start(&mut self, action: Action, text: String, ctx: &Context) {
+        let Some(home) = self.cleaning.actor.clone() else {
+            return;
+        };
+        self.cleaning.notice = Notice {
+            text,
+            left: Vec::new(),
+        };
+        let ctx = ctx.clone();
+        self.cleaning.running = Some(cleaner::run(
+            action,
+            home,
+            self.scanned.clone(),
+            self.cleaning.history.clone(),
+            self.wanted(),
+            move || ctx.request_repaint(),
+        ));
+    }
+
+    fn items(&self, survey: Option<&Survey>) -> Vec<(Item, bool)> {
+        let tree = &self.shown.tree;
+        let describe = |entry: &crate::cleanup_list::Entry| {
+            let node = tree.node(entry.node);
+            let found = survey.and_then(|survey| survey.items.get(&entry.path));
+            let cost = node.reclaim.map_or(OWN_FILES, Reclaim::cost).to_owned();
+            let (path, note, is_refused) = match found {
+                Some(Ok(reviewed)) => (reviewed.path.to_string_lossy().into_owned(), cost, false),
+                Some(Err(problem)) => (
+                    entry.path.clone(),
+                    format!("Stays where it is. {}", problem.explain()),
+                    true,
+                ),
+                None => (entry.path.clone(), cost, false),
+            };
+            let item = Item {
+                shown: entry.path.clone(),
+                path,
+                amount: format::size(node.bytes),
+                note,
+            };
+            (item, is_refused)
+        };
+        self.cleaning.list.entries().iter().map(describe).collect()
+    }
+
+    fn chosen(&self, survey: Option<&Survey>) -> Vec<Chosen> {
+        let tree = &self.shown.tree;
+        let choose = |entry: &crate::cleanup_list::Entry| {
+            let reviewed = survey?.items.get(&entry.path)?.as_ref().ok()?;
+            Some(Chosen {
+                shown: entry.path.clone(),
+                reviewed: reviewed.clone(),
+                bytes: tree.node(entry.node).bytes,
+            })
+        };
+        let entries = self.cleaning.list.entries().iter();
+        entries.filter_map(choose).collect()
+    }
+
+    fn trash_contents(&self, survey: Option<&Survey>) -> Result<TrashContents, String> {
+        let trash = match survey.map(|survey| &survey.trash) {
+            Some(Ok(trash)) => trash.as_slice(),
+            Some(Err(reason)) => return Err(reason.clone()),
+            None => &[],
+        };
+        let size = |path: &Path| {
+            if self.cleaning.history.partly_removed.contains(path) {
+                return None;
+            }
+            let node = self.shown.tree.find(&path.to_string_lossy())?;
+            Some(self.shown.tree.node(node).bytes)
+        };
+        let mut sizes: Vec<_> = trash
+            .iter()
+            .map(|item| (item.path.to_string_lossy().into_owned(), size(&item.path)))
+            .collect();
+        sizes.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+        let total = format::size(sizes.iter().filter_map(|(_, bytes)| *bytes).sum());
+        let has_unmeasured = sizes.iter().any(|(_, bytes)| bytes.is_none());
+        Ok(TrashContents {
+            amount: if has_unmeasured {
+                format!("At least {total}")
+            } else {
+                total
+            },
+            count: sizes.len(),
+            largest: sizes
+                .into_iter()
+                .map(|(path, bytes)| (path, bytes.map_or("Not measured".to_owned(), format::size)))
+                .collect(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, sync::mpsc::channel, thread, time::Duration};
+
+    use eframe::egui::{
+        CentralPanel, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Shape, pos2,
+    };
+
+    use super::*;
+    use crate::{
+        app::Status,
+        changes::Comparison,
+        findings::Findings,
+        nix::Nix,
+        scan::Progress,
+        tree::{Items, ROOT_ITEM, Tree},
+    };
+
+    struct Session {
+        ctx: Context,
+        app: App,
+        time: f64,
+        texts: Vec<(String, Pos2)>,
+    }
+
+    impl Session {
+        fn send(&mut self, events: Vec<Event>) {
+            self.time += 0.05;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_max(Pos2::ZERO, pos2(1200.0, 1400.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let app = &mut self.app;
+            let output = self.ctx.run_ui(input, |ui| {
+                CentralPanel::default().show(ui, |ui| app.draw(ui));
+            });
+            let shapes = output.shapes.iter();
+            self.texts = shapes
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) => {
+                        let area = Rect::from_min_size(text.pos, text.galley.size());
+                        Some((text.galley.text().to_owned(), area.center()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+        }
+
+        fn position_of(&self, wanted: &str) -> Pos2 {
+            let mut texts = self.texts.iter();
+            let found = texts.find(|(text, _)| text.starts_with(wanted));
+            found
+                .unwrap_or_else(|| panic!("{wanted}: {:?}", self.texts))
+                .1
+        }
+
+        fn hold(&mut self, pos: Pos2) {
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.send(vec![Event::PointerMoved(pos), button(true)]);
+            (0..40).for_each(|_| self.send(vec![]));
+            self.send(vec![button(false)]);
+        }
+
+        fn click(&mut self, pos: Pos2) {
+            for pressed in [true, false] {
+                self.send(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+        }
+    }
+
+    #[test]
+    fn while_an_action_runs_nothing_else_can_be_changed_or_started() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = folder.path();
+        let trash = home.join(crate::cleanup::TRASH).join("files");
+        fs::create_dir_all(&trash).unwrap();
+        fs::write(trash.join("old"), "").unwrap();
+        let mut items = Items::default();
+        let mut parent = ROOT_ITEM;
+        for step in home.to_str().unwrap().split('/').skip(1) {
+            parent = items.add(parent, step, 0);
+        }
+        for name in ["letter", "report"] {
+            fs::write(home.join(name), "").unwrap();
+            items.add(parent, name, 1_000_000_000);
+        }
+        let ctx = Context::default();
+        let mut app = App::sample(&ctx).acting_in(Home::at(home.into()));
+        app.scanned = Arc::new(Findings {
+            tree: Arc::new(Tree::new(&items, &[])),
+            comparison: Comparison::Missing,
+            nix: Nix::Absent,
+        });
+        app.shown = app.scanned.clone();
+        app.status = Status::Scan(Progress::Finished);
+        app.show_new_tree();
+        for name in ["letter", "report"] {
+            let path = home.join(name);
+            let node = app.shown.tree.find(path.to_str().unwrap()).unwrap();
+            app.change_list(ListChange::Add(vec![node]));
+        }
+        app.open_review(&ctx);
+        let mut session = Session {
+            ctx,
+            app,
+            time: 0.0,
+            texts: Vec::new(),
+        };
+        let is_surveyed = |session: &Session| {
+            let page = session.app.cleaning.page.as_ref();
+            page.is_some_and(|page| page.survey.is_some())
+        };
+        while !is_surveyed(&session) {
+            thread::sleep(Duration::from_millis(1));
+            session.send(vec![]);
+        }
+        session.send(vec![]);
+
+        let (finish, finished) = channel::<Outcome>();
+        let blocked = move || finished.recv().expect("the test ends this action");
+        session.app.cleaning.running = Some(Task::start(|| {}, blocked));
+        let listed = session.app.cleanup_paths();
+        session.send(vec![]);
+        for button in ["Hold to move 2 items", "Hold to permanently delete 1 item"] {
+            session.hold(session.position_of(button));
+        }
+        for button in ["Back to map", "Keep"] {
+            session.click(session.position_of(button));
+        }
+        for key in [
+            Key::Escape,
+            Key::Backspace,
+            Key::Tab,
+            Key::Space,
+            Key::Enter,
+        ] {
+            session.send(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        assert!(session.app.is_cleaning() && session.app.is_reviewing());
+        assert_eq!(session.app.cleanup_paths(), listed);
+        assert!(session.texts.iter().all(|(text, _)| text != "Largest"));
+
+        drop(finish);
+        while session.app.is_cleaning() {
+            thread::sleep(Duration::from_millis(1));
+            session.send(vec![]);
+        }
+        for path in ["letter", "report"].map(|name| home.join(name)) {
+            assert!(path.exists(), "{path:?}");
+        }
+        assert!(trash.join("old").exists());
+        session.click(session.position_of("Keep"));
+        assert_eq!(session.app.cleanup_paths().len(), 1);
+        session.send(vec![]);
+        session.hold(session.position_of("Hold to move 1 item"));
+        assert!(session.app.cleaning.history.moves.len() == 1 || session.app.is_cleaning());
+    }
+}

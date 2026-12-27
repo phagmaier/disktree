@@ -85,6 +85,10 @@ Accidental deletion should be close to impossible.
 3. Each action needs its button held for 1.5 seconds, by pointer or by Space. Enter does nothing. Releasing early, leaving the button or losing focus cancels.
 4. Files move to the freedesktop trash in the user's home, with Undo until the app closes or the trash is emptied. The screen says that space is freed only when the trash is emptied.
 5. Emptying the trash and removing generations are separate actions, each marked as permanent.
+6. Items are checked when the review screen opens and again when a scan finishes while it is open, and nothing can be removed before that check and the running scan finish. An item that can't be removed stays listed with the reason and is left out of the action.
+7. After an action, the map and totals show the result without a new scan. Emptying the trash says how much more space is free, measured on the disk. An item with a folder of another account's that can't be emptied is left whole. If removal still stops partway, the screen says so and stops offering to undo that item, whose old size stays in the map and totals until the next scan.
+
+The map draws listed blocks hollow. The details say why something can't be listed, except in narrow windows, where only the button is missing. A block that joins a build folder or cache with folders inside it, such as `target/debug`, stands for the whole build folder or cache, and the review screen shows that path. The header button opens the review screen when something is listed, in the trash or can be undone.
 
 Rules that apply whatever the interface does:
 

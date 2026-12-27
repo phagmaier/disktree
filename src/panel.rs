@@ -8,7 +8,10 @@ use eframe::egui::{
 };
 
 use crate::{
+    button::{self, Button},
     changes::{Change, Comparison},
+    cleanup::Home,
+    cleanup_list::{CleanupList, Standing},
     format,
     layout::Undrawn,
     map::Request,
@@ -42,8 +45,6 @@ const CHOICE_GAP: f32 = 8.0;
 const SLIDER_HEIGHT: f32 = 20.0;
 const SLIDER_RAIL: f32 = 4.0;
 const SLIDER_HANDLE_RATIO: f32 = 0.5;
-const BUTTON_HEIGHT: f32 = 35.6;
-const BUTTON_PADDING: f32 = 13.0;
 const BUTTON_ABOVE: f32 = 10.0;
 const REMOVED_OPACITY: f32 = 0.62;
 const DETAIL_RULE: f32 = 2.0;
@@ -70,6 +71,8 @@ pub struct View<'a> {
     pub reclaimable: &'a Reclaimable,
     pub nix: &'a Nix,
     pub kept_generations: usize,
+    pub list: &'a CleanupList,
+    pub home: &'a Home,
     pub is_limited: bool,
     pub is_scanning: bool,
     pub open: NodeId,
@@ -87,6 +90,13 @@ pub struct Reaction {
     pub request: Option<Request>,
     pub tab: Option<Tab>,
     pub kept_generations: Option<usize>,
+    pub list_change: Option<ListChange>,
+}
+
+#[derive(Clone)]
+pub enum ListChange {
+    Add(Vec<NodeId>),
+    Remove(Vec<NodeId>),
 }
 
 #[derive(Default)]
@@ -110,7 +120,18 @@ struct Part {
     heading: Option<(String, &'static str)>,
     rows: Vec<Row>,
     footer: Option<String>,
-    action: Option<(&'static str, Tab)>,
+    action: Option<Action>,
+}
+
+struct Action {
+    id: Id,
+    label: String,
+    result: ActionResult,
+}
+
+enum ActionResult {
+    Tab(Tab),
+    List(ListChange),
 }
 
 enum Caption {
@@ -158,12 +179,17 @@ impl Panel {
     pub fn show(&mut self, ui: &mut Ui, view: &View, area: Rect) -> Reaction {
         let tabs = area.with_max_y(area.top() + TAB_HEIGHT);
         let chosen_tab = tabs::show(ui, self.tab, tabs);
-        let detail_top = show_detail(ui, view, area.with_min_y(tabs.bottom()));
-        let list = Rect::from_min_max(tabs.left_bottom(), pos2(area.right(), detail_top));
+        let detail = show_detail(ui, view, area.with_min_y(tabs.bottom()));
+        let list = Rect::from_min_max(tabs.left_bottom(), pos2(area.right(), detail.top));
         let reaction = self.show_list(ui, view, list);
         self.follows_focus = false;
+        let from_detail = detail.button.and_then(|(position, label, change)| {
+            let button = Button::new(Id::unique("detail action"), label);
+            button.show(ui, position).then_some(change)
+        });
         Reaction {
             tab: chosen_tab.or(reaction.tab),
+            list_change: from_detail.or(reaction.list_change),
             ..reaction
         }
     }
@@ -239,7 +265,7 @@ impl Panel {
                 });
                 let action = part.action.map(|action| {
                     let top = bottom + BUTTON_ABOVE;
-                    bottom = top + BUTTON_HEIGHT;
+                    bottom = top + button::HEIGHT;
                     (top, action)
                 });
                 (heading, rows_top, part.rows, footer, action)
@@ -303,10 +329,14 @@ impl Panel {
                     reaction.request = row.node.map(Request::Reveal);
                 }
             }
-            if let Some((top, (label, tab))) = action
-                && show_button(ui, pos2(content.left(), content.top() + top), label)
+            if let Some((top, action)) = action
+                && Button::new(action.id, &action.label)
+                    .show(ui, pos2(content.left(), content.top() + top))
             {
-                reaction.tab = Some(tab);
+                match action.result {
+                    ActionResult::Tab(tab) => reaction.tab = Some(tab),
+                    ActionResult::List(change) => reaction.list_change = Some(change),
+                }
             }
         }
         if let Some(choice) = choice {
@@ -442,13 +472,14 @@ fn reclaimable_items(view: &View) -> Listing {
         subtitle: "Can go without losing your own files".to_owned(),
         parts: sections
             .iter()
-            .map(|section| reclaimable_group(view.tree, section))
+            .map(|section| reclaimable_group(view, section))
             .collect(),
         ..Listing::default()
     }
 }
 
-fn reclaimable_group(tree: &Tree, section: &Section) -> Part {
+fn reclaimable_group(view: &View, section: &Section) -> Part {
+    let tree = view.tree;
     let row = |&(entry, reclaim): &(NodeId, Reclaim)| {
         let node = tree.node(entry);
         let path = tree.path(entry);
@@ -481,8 +512,45 @@ fn reclaimable_group(tree: &Tree, section: &Section) -> Part {
             1 => Some(format!("And 1 smaller, {unlisted_size}")),
             count => Some(format!("And {count} smaller, {unlisted_size} in total")),
         },
-        action: (section.group == Group::NixPackages).then_some(("Choose generations", Tab::Nix)),
+        action: group_action(view, section),
     }
+}
+
+fn group_action(view: &View, section: &Section) -> Option<Action> {
+    let id = Id::unique(("group action", section.group.title()));
+    if section.group == Group::NixPackages {
+        return Some(Action {
+            id,
+            label: "Choose generations".to_owned(),
+            result: ActionResult::Tab(Tab::Nix),
+        });
+    }
+    let standing = |node| view.list.standing(view.tree, view.home, node);
+    let nodes = section.entries.iter().map(|&(node, _)| node);
+    let (free, listed): (Vec<_>, Vec<_>) = nodes
+        .filter(|&node| matches!(standing(node), Standing::Free | Standing::Listed))
+        .partition(|&node| standing(node) == Standing::Free);
+    let (label, change) = match (free.len(), listed.len()) {
+        (0, 0) => return None,
+        (0, _) => (
+            "Remove from cleanup list".to_owned(),
+            ListChange::Remove(listed),
+        ),
+        (1, 0) => ("Add to cleanup list".to_owned(), ListChange::Add(free)),
+        (count, 0) => (
+            format!("Add all {count} to cleanup list"),
+            ListChange::Add(free),
+        ),
+        (count, _) => (
+            format!("Add the other {count} to cleanup list"),
+            ListChange::Add(free),
+        ),
+    };
+    Some(Action {
+        id,
+        label,
+        result: ActionResult::List(change),
+    })
 }
 
 fn nix_generations(view: &View) -> Listing {
@@ -653,32 +721,6 @@ fn style_slider(ui: &mut Ui, width: f32) {
     }
 }
 
-fn show_button(ui: &Ui, position: Pos2, label: &str) -> bool {
-    let text = text::measure(ui.painter(), label, STRONG);
-    let size = vec2(text.size().x + BUTTON_PADDING * 2.0, BUTTON_HEIGHT);
-    let area = Rect::from_min_size(position, size);
-    let response = ui.interact(area, Id::unique(("button", label)), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    if response.gained_focus() {
-        response.scroll_to_me(None);
-    }
-    let painter = ui.painter();
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        painter.rect_filled(area, 0.0, HOVER);
-    }
-    let edge = if response.has_focus() {
-        Stroke::new(2.0, INK)
-    } else {
-        Stroke::new(1.0, LINE)
-    };
-    painter.rect_stroke(area, 0.0, edge, StrokeKind::Inside);
-    let top = area.center().y - LINE_HEIGHT / 2.0;
-    let baseline = STRONG.baseline_in_line(top, LINE_HEIGHT);
-    text::draw(painter, area.left() + BUTTON_PADDING, baseline, text, INK);
-    response.clicked()
-}
-
 fn with_project(tree: &Tree, entry: NodeId) -> String {
     let name = tree.name(entry);
     let project = tree.node(entry).parent.map(|parent| tree.name(parent));
@@ -688,7 +730,7 @@ fn with_project(tree: &Tree, entry: NodeId) -> String {
     }
 }
 
-fn style_scroll_bar(ui: &mut Ui) {
+pub fn style_scroll_bar(ui: &mut Ui) {
     let style = ui.style_mut();
     style.spacing.scroll = ScrollStyle {
         bar_width: 6.0,
@@ -806,7 +848,12 @@ fn show_row(ui: &Ui, row: &Row, share: f32, is_selected: bool, area: Rect) -> Re
     response
 }
 
-fn show_detail(ui: &Ui, view: &View, area: Rect) -> f32 {
+struct Detail {
+    top: f32,
+    button: Option<(Pos2, &'static str, ListChange)>,
+}
+
+fn show_detail(ui: &Ui, view: &View, area: Rect) -> Detail {
     let tree = view.tree;
     let shown = view.selected.unwrap_or(view.open);
     let node = tree.node(shown);
@@ -825,7 +872,28 @@ fn show_detail(ui: &Ui, view: &View, area: Rect) -> f32 {
         view.undrawn.describe()
     };
 
+    let (standing, change) = match view.list.standing(tree, view.home, shown) {
+        Standing::Never(reason) => (Some(reason), None),
+        Standing::InsideListed => (Some("Its folder is already in the cleanup list."), None),
+        Standing::Listed => (None, Some(ListChange::Remove(vec![shown]))),
+        Standing::Free => (None, Some(ListChange::Add(vec![shown]))),
+    };
+    let button = change.map(|change| {
+        let label = match (&change, view.is_narrow) {
+            (ListChange::Add(_), false) => "Add to cleanup list",
+            (ListChange::Add(_), true) => "Add to list",
+            (ListChange::Remove(_), false) => "Remove from cleanup list",
+            (ListChange::Remove(_), true) => "Remove from list",
+        };
+        let size = Button::new(Id::unique("detail action"), label).size(ui.painter());
+        (label, size, change)
+    });
+
     let painter = ui.painter();
+    let beside = button
+        .as_ref()
+        .filter(|_| view.is_narrow)
+        .map_or(0.0, |(_, size, _)| size.x + COLUMN_GAP);
     let width = area.width() - SIDE * 2.0;
     let mut lines = vec![
         (
@@ -833,7 +901,7 @@ fn show_detail(ui: &Ui, view: &View, area: Rect) -> f32 {
             text::paragraph(
                 painter,
                 &[(name, DETAIL_NAME, INK)],
-                width,
+                width - beside,
                 DETAIL_NAME_HEIGHT,
                 2,
             ),
@@ -849,7 +917,9 @@ fn show_detail(ui: &Ui, view: &View, area: Rect) -> f32 {
     ];
     let cost = node.reclaim.map(Reclaim::cost);
     let shown_cost = cost.filter(|_| !view.is_narrow);
-    for note in shown_cost.into_iter().chain(note.as_deref()) {
+    let shown_standing = standing.filter(|_| !view.is_narrow);
+    let notes = shown_cost.into_iter().chain(note.as_deref());
+    for note in notes.chain(shown_standing) {
         lines.push((
             BODY.baseline_in_line(0.0, LINE_HEIGHT),
             text::paragraph(painter, &[(note, BODY, MID)], width, LINE_HEIGHT, 2),
@@ -860,25 +930,35 @@ fn show_detail(ui: &Ui, view: &View, area: Rect) -> f32 {
     } else {
         (14.0, 18.0)
     };
+    let least_name_height = if beside > 0.0 { button::HEIGHT } else { 0.0 };
     let text_height: f32 = lines.iter().map(|(_, line)| line.size().y).sum();
+    let below_name = (least_name_height - lines[0].1.size().y).max(0.0);
     let gaps = DETAIL_GAP * (lines.len() - 1) as f32;
-    let height = DETAIL_RULE + above + text_height + gaps + below;
+    let button_height = button
+        .as_ref()
+        .filter(|_| !view.is_narrow)
+        .map_or(0.0, |(_, size, _)| BUTTON_ABOVE + size.y);
+    let height = DETAIL_RULE + above + text_height + below_name + gaps + button_height + below;
     let top = (area.bottom() - height).max(area.top()).round();
     let block = area.with_min_y(top);
     let painter = ui.painter_at(block);
     painter.rect_filled(block, 0.0, SURFACE);
     painter.rect_filled(block.with_max_y(top + DETAIL_RULE), 0.0, INK);
     let mut y = top + DETAIL_RULE + above;
-    for (baseline, line) in lines {
+    for (position, (baseline, line)) in lines.into_iter().enumerate() {
         let line_height = line.size().y;
         text::draw(&painter, block.left() + SIDE, y + baseline, line, MID);
         y += line_height + DETAIL_GAP;
+        if position == 0 {
+            y += below_name;
+        }
     }
 
     let response = ui.interact(block, Id::unique("detail"), Sense::hover());
     response.widget_info(|| {
         let size: String = size.iter().map(|(part, ..)| *part).collect();
-        let notes: Vec<_> = cost.into_iter().chain(note.as_deref()).collect();
+        let notes = cost.into_iter().chain(note.as_deref()).chain(standing);
+        let notes: Vec<_> = notes.collect();
         let notes = notes.join(". ");
         WidgetInfo::labeled(
             Role::Label,
@@ -888,5 +968,15 @@ fn show_detail(ui: &Ui, view: &View, area: Rect) -> f32 {
     });
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
-    top
+    Detail {
+        top,
+        button: button.map(|(label, size, change)| {
+            let position = if view.is_narrow {
+                pos2(block.right() - SIDE - size.x, top + DETAIL_RULE + above)
+            } else {
+                pos2(block.left() + SIDE, y - DETAIL_GAP + BUTTON_ABOVE)
+            };
+            (position, label, change)
+        }),
+    }
 }

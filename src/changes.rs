@@ -4,7 +4,7 @@ use jiff::Timestamp;
 
 use crate::{
     format,
-    tree::{Kind, NodeId, Tree},
+    tree::{Kind, Move, NodeId, Renumbering, Tree},
 };
 
 const LISTED_CHANGES: usize = 50;
@@ -24,6 +24,7 @@ pub struct Changes {
     earlier_sizes: Vec<u64>,
 }
 
+#[derive(Clone)]
 pub struct Change {
     pub name: String,
     pub folder: String,
@@ -54,6 +55,10 @@ impl Difference {
 }
 
 impl Change {
+    fn path(&self) -> String {
+        format!("{}/{}", self.folder.trim_end_matches('/'), self.name)
+    }
+
     pub fn is_deleted(&self) -> bool {
         self.size.after == 0
     }
@@ -122,6 +127,36 @@ impl Changes {
                     after: sum.after.saturating_add(size.after),
                 }),
             earlier_sizes,
+        }
+    }
+
+    pub fn after(&self, moves: &[Move], tree: &Tree, renumbering: &Renumbering) -> Self {
+        let earlier_size = |(node, origin): (NodeId, Option<NodeId>)| match origin {
+            Some(origin) => self.earlier_sizes[origin.index()],
+            None => tree.node(node).bytes,
+        };
+        let still_there = |change: &&Change| {
+            let path = change.path();
+            !moves.iter().any(|moved| moved.takes(&path))
+        };
+        Self {
+            since: self.since,
+            total: Difference {
+                before: self.total.before,
+                after: tree.node(tree.root()).bytes,
+            },
+            listed: self
+                .listed
+                .iter()
+                .filter(still_there)
+                .map(|change| Change {
+                    nearest: tree.nearest(&change.path()),
+                    ..change.clone()
+                })
+                .collect(),
+            unlisted_count: self.unlisted_count,
+            unlisted: self.unlisted,
+            earlier_sizes: renumbering.origins().map(earlier_size).collect(),
         }
     }
 

@@ -1,4 +1,8 @@
-use std::{cmp::Reverse, collections::HashSet, path::Path};
+use std::{
+    cmp::Reverse,
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use crate::tree::{Contents, NodeId, Tree};
 
@@ -222,6 +226,26 @@ fn build_folder(contents: &Contents, item: u32, siblings: &[u32]) -> Option<Recl
     (is_folder && has_marker()).then_some(rule.reclaim)
 }
 
+pub fn folder_named_in(steps_before: usize, shown: &Path, home: &Path) -> PathBuf {
+    let mut folders: Vec<_> = shown.ancestors().collect();
+    folders.reverse();
+    let named = folders.into_iter().skip(steps_before + 1);
+    let mut known = named.filter(|folder| is_known_cache(folder, home) || is_build_folder(folder));
+    known.next().unwrap_or(shown).to_owned()
+}
+
+fn is_known_cache(folder: &Path, home: &Path) -> bool {
+    folder.parent() == Some(&home.join(CACHE_FOLDER))
+        || IN_HOME.iter().any(|(place, _)| folder == home.join(place))
+}
+
+fn is_build_folder(folder: &Path) -> bool {
+    BUILD_FOLDERS.iter().any(|rule| {
+        folder.file_name().is_some_and(|name| name == rule.name)
+            && folder.with_file_name(rule.marker).is_file()
+    })
+}
+
 pub fn is_project_marker(name: &str) -> bool {
     name == ".git" || BUILD_FOLDERS.iter().any(|rule| rule.marker == name)
 }
@@ -263,6 +287,12 @@ impl Reclaimable {
             total: tree.total(offered.map(|(node, _)| *node)),
             sections,
         }
+    }
+
+    pub fn group_bytes(&self, group: Group) -> u64 {
+        let mut sections = self.sections.iter();
+        let section = sections.find(|section| section.group == group);
+        section.map_or(0, |section| section.bytes)
     }
 
     pub fn entries(&self) -> impl Iterator<Item = NodeId> {
@@ -336,6 +366,27 @@ mod tests {
         ]
         .map(|(path, reclaim)| (path.to_owned(), reclaim));
         assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn a_joined_block_leads_to_the_whole_build_folder_or_cache() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let app = home.join("Code/app");
+        std::fs::create_dir_all(app.join("target/debug")).unwrap();
+        let steps_before = |folder: &Path| folder.components().count() - 1;
+        let named =
+            |before: &Path, shown: &Path| folder_named_in(steps_before(before), shown, home);
+        let shown = app.join("target/debug");
+        assert_eq!(named(&app, &shown), shown);
+        std::fs::write(app.join("Cargo.toml"), "").unwrap();
+        assert_eq!(named(&app, &shown), app.join("target"));
+        assert_eq!(named(home, &shown), app.join("target"));
+        assert_eq!(named(&app.join("target"), &shown), shown);
+        let wheels = home.join(".cache/uv/wheels");
+        assert_eq!(named(home, &wheels), home.join(".cache/uv"));
+        let registry = home.join(".cargo/registry/src");
+        assert_eq!(named(home, &registry), home.join(".cargo/registry"));
     }
 
     #[test]
