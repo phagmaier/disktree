@@ -129,7 +129,7 @@ Delegated to the agent:
 - A refresh on `nix-desktop` finishes within 35 seconds, cold or warm. It takes 28 seconds for 2.36 million inodes, or 34.6 when Nix's records aren't in the file cache, such as after a restart; disktree 1.5.0 had counted only 80,600 files when stopped after 75 seconds cold.
 - After the window closes, no disktree process remains.
 - Clicking, pressing Enter or holding for under 1.5 seconds deletes nothing. Every refusal rule has a test that tries it.
-- The space freed by a generation cleanup matches the slider's figure to within 2%.
+- The size of the files a generation cleanup removes matches the slider's figure to within 2%. Free space can rise slightly less: in the cleanup on 2026-12-26, 10.50 GB of files gave 10.25 GB, which the user accepted.
 - With the module removed, the app still runs with its limited scan and says what is missing.
 
 ## Open questions
