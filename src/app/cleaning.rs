@@ -58,7 +58,7 @@ pub enum HeaderButton {
 impl HeaderButton {
     pub fn label(&self) -> String {
         match self {
-            Self::Nothing => "Cleanup list is empty".to_owned(),
+            Self::Nothing => "Cleanup · 0".to_owned(),
             Self::Trash(bytes) => format!("Review trash, {}", format::size(*bytes)),
             Self::Cleanup(bytes) => format!("Review cleanup, {}", format::size(*bytes)),
         }

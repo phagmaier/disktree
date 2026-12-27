@@ -1,7 +1,16 @@
-use disktree::{app::App, motion::Motion, sample};
+use std::sync::Arc;
+
+use disktree::{
+    app::App,
+    changes::Comparison,
+    motion::Motion,
+    nix::Nix,
+    sample,
+    scan::{Progress, Update},
+};
 use eframe::egui::{
-    CentralPanel, Color32, Context, Event, Frame, Key, Modifiers, PointerButton, Pos2, RawInput,
-    Rect, Shape, epaint::ClippedShape, pos2,
+    CentralPanel, Color32, Context, Event, Frame, Id, Key, Modifiers, PointerButton, Pos2,
+    RawInput, Rect, Shape, epaint::ClippedShape, pos2,
 };
 
 const HOME: &str = "/home/phagmaier";
@@ -91,6 +100,22 @@ impl Session {
         self.app.open_folder()
     }
 
+    fn bounds(&self, name: &str) -> Rect {
+        self.ctx.read_response(Id::unique(name)).unwrap().rect
+    }
+
+    fn complete_rows(&self) -> usize {
+        let tree = sample::tree();
+        tree.largest_items(tree.find(HOME).unwrap(), 14)
+            .into_iter()
+            .filter_map(|item| {
+                self.ctx
+                    .read_response(Id::unique(("largest", tree.path(item))))
+            })
+            .filter(|row| row.interact_rect.contains_rect(row.rect))
+            .count()
+    }
+
     fn selected(&self) -> Option<String> {
         self.app.selected_item()
     }
@@ -176,6 +201,7 @@ fn clicking_a_file_selects_it_in_the_open_folder() {
     assert_eq!(session.selected().as_deref(), Some(hades));
     session.settle();
     session.position_of("11.8 GB on disk, listed as 12.1 GB");
+    session.position_of("15% of this view");
 }
 
 #[test]
@@ -235,7 +261,7 @@ fn every_tab_stop_shows_where_the_focus_is() {
         assert!(visible.count() > 0, "stop {} is invisible", stops.len());
         stops.push(focused);
     }
-    assert_eq!(stops.len(), STOPS_BEFORE_ROWS + 14);
+    assert_eq!(stops.len(), STOPS_BEFORE_ROWS + 14 + 1);
 }
 
 #[test]
@@ -310,6 +336,100 @@ fn reduced_motion_opens_folders_at_once() {
     let mut session = Session::with(WIDE, Motion::reduced());
     assert_eq!(session.click(PROJECTS_HEADER), "/home/phagmaier/Projects");
     assert!(!session.app.is_moving(session.time));
+}
+
+#[test]
+fn a_saved_scan_keeps_the_map_and_complete_rows_visible_across_the_breakpoint() {
+    let mut session = Session::open();
+    let tree = Arc::new(sample::tree());
+    session.app.show_update(Update {
+        usage: sample::usage(&tree),
+        tree,
+        saved_on: Some("2020-12-19T12:00:00Z".parse().unwrap()),
+        progress: Progress::Scanning { share: Some(0.4) },
+        comparison: Comparison::Pending,
+        nix: Nix::Pending,
+        notice: None,
+        limits: None,
+    });
+    for width in [1440.0, 1000.0, 999.0, 720.0] {
+        session.size = [width, 900.0];
+        session.send(vec![]);
+        session.settle();
+        let map = session.bounds("map");
+        let tab = session.position_of("Largest");
+        let details = session.position_of("Details");
+        let rows = session.complete_rows();
+        eprintln!("{width}: map {map:?}, tab {tab:?}, details {details:?}, {rows} full rows");
+        assert!(
+            session
+                .position_of("From 19 Dec 2020, refreshing 40%")
+                .bottom()
+                < map.top()
+        );
+        assert!(map.height() > 180.0 && map.width() > 500.0);
+        assert!(details.bottom() <= 900.0 && details.right() <= width);
+        assert!(rows >= 2);
+        if width < 1000.0 {
+            assert!(map.bottom() < tab.top());
+        } else {
+            assert!(map.right() < tab.left());
+        }
+    }
+    session.position_of("14 largest files in home/phagmaier");
+}
+
+#[test]
+fn the_split_moves_by_keyboard_and_pointer_without_losing_either_pane() {
+    let mut session = Session::with([720.0, 900.0], Motion::reduced());
+    let before = session.bounds("map");
+    let rows = session.complete_rows();
+    session.press(Key::Tab);
+    session.press(Key::Tab);
+    let divider = session.bounds("divider");
+    assert!(
+        session
+            .outlines(INK)
+            .iter()
+            .any(|r| r.contains(divider.center()))
+    );
+    session.press(Key::ArrowUp);
+    assert!(session.bounds("map").bottom() < before.bottom());
+    assert_eq!(session.selected(), None);
+    session.press(Key::ArrowDown);
+    assert_eq!(session.bounds("map"), before);
+
+    let drag = |session: &mut Session, y| {
+        let from = pos2(
+            session.size[0] / 2.0,
+            session.bounds("map").bottom() + divider.height() / 2.0,
+        );
+        let to = pos2(from.x, y);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        session.send(vec![Event::PointerMoved(from), button(from, true)]);
+        session.send(vec![Event::PointerMoved(to)]);
+        session.send(vec![button(to, false)]);
+        session.settle();
+    };
+    drag(&mut session, 0.0);
+    assert!(session.bounds("map").height() >= 100.0);
+    assert!(session.complete_rows() > rows);
+    drag(&mut session, 900.0);
+    assert!(session.bounds("map").bottom() > before.bottom());
+    assert!(session.complete_rows() >= 1);
+    session.size = [720.0, 620.0];
+    session.send(vec![]);
+    session.settle();
+    assert!(session.complete_rows() >= 1);
+    assert!(session.bounds("map").height() >= 100.0);
+    let resized = session.bounds("map");
+    session.press(Key::ArrowUp);
+    assert!(session.bounds("map").height() < resized.height());
 }
 
 #[test]
@@ -416,13 +536,37 @@ fn the_outline_follows_the_pointer_over_a_focused_row() {
 }
 
 #[test]
+fn expanding_a_selection_keeps_the_focused_row_above_the_details() {
+    let mut session = Session::with([720.0, 900.0], Motion::reduced());
+    let divider = 1;
+    for _ in 0..STOPS_BEFORE_ROWS + divider + 3 {
+        session.press(Key::Tab);
+    }
+    session.settle();
+    assert_eq!(session.press(Key::Enter), HOME);
+    session.settle();
+    session.settle();
+    let selected = session.selected().unwrap();
+    let row = session
+        .ctx
+        .read_response(Id::unique(("largest", selected)))
+        .unwrap();
+    assert!(row.has_focus());
+    assert!(row.interact_rect.contains_rect(row.rect), "{row:?}");
+    assert!(row.rect.bottom() <= session.bounds("detail").top());
+    let action = session.position_of("Add to list");
+    assert!(session.bounds("detail").contains_rect(action));
+}
+
+#[test]
 fn a_focused_row_stays_in_view_when_choosing_it_opens_another_folder() {
     let tree = sample::tree();
     let mut moved = 0;
     for row in 0..14 {
         let mut session = Session::with([420.0, 620.0], Motion::reduced());
         session.press(Key::Backspace);
-        for _ in 0..STOPS_BEFORE_ROWS + row {
+        let divider = 1;
+        for _ in 0..STOPS_BEFORE_ROWS + divider + row {
             session.press(Key::Tab);
         }
         let before = session.app.open_folder();
@@ -537,10 +681,10 @@ fn the_reclaim_tab_states_each_cost_and_leaves_docker_out_of_the_total() {
     let total = "34.2 GB";
     assert!(panel.contains(&total.to_owned()), "{panel:?}");
     let legend = session.texts();
-    let safe = legend
+    let estimate = legend
         .iter()
-        .position(|(text, _)| text == "Safe to reclaim");
-    assert_eq!(legend[safe.unwrap() + 1].0, total);
+        .position(|(text, _)| text == "Potentially reclaimable");
+    assert_eq!(legend[estimate.unwrap() + 1].0, total);
     for expected in [
         "Build folders, 9.3 GB",
         "tern/target",
@@ -588,7 +732,8 @@ fn the_nix_tab_opens_the_store_and_the_slider_says_what_each_choice_frees() {
     assert_eq!(session.click(tab.center()), "/nix/store");
     session.settle();
     for expected in [
-        "In the Nix store, with 15 system generations",
+        "10.6 GB to free",
+        "32.3 GB in the Nix store · 15 system generations",
         "Only in other generations",
         "Not used by anything",
         "Keep the newest 5, free 10.6 GB",
@@ -618,17 +763,21 @@ fn the_nix_tab_opens_the_store_and_the_slider_says_what_each_choice_frees() {
     session.press(Key::ArrowRight);
     session.settle();
     session.position_of("Keep the newest 6, free 9.8 GB");
+    let headline = session.position_of("9.8 GB to free");
+    assert!(headline.bottom() < session.position_of("Only in other generations").top());
     for _ in 0..20 {
         session.press(Key::ArrowLeft);
     }
     session.settle();
     session.position_of("Keep the newest 2, free 12.5 GB");
+    session.position_of("12.5 GB to free");
     assert_eq!(struck(&session), 13);
     for _ in 0..20 {
         session.press(Key::ArrowRight);
     }
     session.settle();
     session.position_of("Keep the newest 15, free 3.1 GB");
+    session.position_of("3.1 GB to free");
     assert_eq!(struck(&session), 0);
     assert!(is_dimmed(&session, "Only in old generations"));
     assert_eq!(session.app.open_folder(), "/nix/store");
@@ -639,11 +788,17 @@ fn is_slider(outline: &Rect) -> bool {
 }
 
 fn struck(session: &Session) -> usize {
-    let lines = session.shapes.iter().filter(|clipped| {
-        matches!(&clipped.shape, Shape::LineSegment { points, .. }
-            if points[0].x > WIDE[0] - 372.0 && points[0].y == points[1].y)
-    });
-    lines.count()
+    session
+        .texts()
+        .into_iter()
+        .filter(|(label, rect)| {
+            label.starts_with("Generation ")
+                && session.shapes.iter().any(|clipped| {
+                    matches!(&clipped.shape, Shape::LineSegment { points, .. }
+                if rect.contains(points[0]) && rect.contains(points[1]))
+                })
+        })
+        .count()
 }
 
 #[test]

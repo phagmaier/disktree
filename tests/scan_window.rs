@@ -13,7 +13,7 @@ use disktree::{
     scan::{Limits, Progress, Scan, Store, Update, Usage},
     tree::{Items, Kind, ROOT_ITEM, Tree},
 };
-use eframe::egui::{CentralPanel, Context, Frame, RawInput, Rect, Shape, pos2};
+use eframe::egui::{CentralPanel, Context, Frame, Id, RawInput, Rect, Shape, pos2};
 
 fn shown_text(app: &mut App, ctx: &Context) -> String {
     let texts = shown_texts(app, ctx, 1440.0);
@@ -243,11 +243,26 @@ fn a_refresh_keeps_the_selection_or_its_nearest_surviving_parent() {
 }
 
 #[test]
+fn a_nearly_full_disk_shows_megabytes_and_the_used_percentage() {
+    let ctx = Context::default();
+    let mut app = App::sample(&ctx);
+    let mut scan = update(&["srv"], Progress::Finished, None);
+    scan.usage.free = 400_000_000;
+    scan.usage.used = scan.usage.capacity - scan.usage.free;
+    app.show_update(scan);
+    let text = shown_text(&mut app, &ctx);
+    assert!(text.starts_with("400 MB\nfree\n"), "{text}");
+    assert!(text.contains("99.96% used"), "{text}");
+    assert!(text.contains("of 900 GB"), "{text}");
+}
+
+#[test]
 fn header_text_never_overlaps_or_leaves_the_window() {
     let ctx = Context::default();
     let mut app = App::scanning(&ctx, |_| idle_scan());
     app.show_update(Update {
         saved_on: Some("2020-12-19T12:00:00Z".parse().unwrap()),
+        notice: Some("The previous scan could not be saved. ".repeat(4)),
         ..update(&["srv"], Progress::Scanning { share: Some(0.4) }, None)
     });
     for width in (360..1500).step_by(35) {
@@ -266,6 +281,35 @@ fn header_text_never_overlaps_or_leaves_the_window() {
                 assert!(!shared.is_positive(), "{text} and {other} in {width}");
             }
         }
+    }
+}
+
+#[test]
+fn a_long_selection_and_wrapped_notices_leave_room_for_the_map_and_list() {
+    let ctx = Context::default();
+    let mut app = App::sample(&ctx);
+    let folder = "long-project-name-".repeat(12);
+    let scan = update(&[&folder], Progress::Scanning { share: Some(0.5) }, None);
+    app.show_update(Update {
+        notice: Some("Could not save the previous scan. ".repeat(12)),
+        ..scan
+    });
+    let path = format!("/{folder}/file");
+    app.reveal(&path);
+    for width in [720.0, 1440.0] {
+        let texts = shown_texts(&mut app, &ctx, width);
+        let detail = ctx.read_response(Id::unique("detail")).unwrap().rect;
+        let map = ctx.read_response(Id::unique("map")).unwrap().rect;
+        let row = ctx.read_response(Id::unique(("largest", &path))).unwrap();
+        let (_, full_path) = texts
+            .iter()
+            .find(|(text, rect)| text == &path && detail.contains_rect(*rect))
+            .unwrap();
+        assert!(full_path.height() > 30.0);
+        assert!(row.interact_rect.height() > 0.0);
+        assert!(row.interact_rect.bottom() <= detail.top());
+        assert!(!map.intersects(detail));
+        assert!(map.height() > 180.0);
     }
 }
 

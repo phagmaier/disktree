@@ -26,8 +26,15 @@ pub fn share(share: f64) -> String {
     }
 }
 
-pub fn whole_gigabytes(bytes: u64) -> String {
-    format!("{:.0} GB", bytes as f64 / GIGABYTE)
+pub fn used_percent(used: u64, capacity: u64) -> String {
+    let fraction = used as f64 / capacity as f64;
+    if used < capacity && fraction >= 0.995 {
+        if fraction >= 0.99995 {
+            return ">99.99%".to_owned();
+        }
+        return format!("{:.2}%", fraction * 100.0);
+    }
+    share(fraction)
 }
 
 pub fn local_day(time: Timestamp) -> String {

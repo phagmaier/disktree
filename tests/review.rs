@@ -287,13 +287,38 @@ impl Session {
 }
 
 #[test]
+fn expanding_the_open_folder_keeps_its_cleanup_action_available() {
+    let mut session = Session::with_files(&[
+        ("Films/long", 9_000_000_000),
+        ("Films/short", 2_000_000_000),
+        ("notes", 1_000_000_000),
+    ]);
+    session.click("Cleanup · 0");
+    assert!(!session.app.is_reviewing());
+    let films = session.shown("Films");
+    session.app.zoom_to(&films, session.time);
+    session.wait(0.1);
+    assert!(!session.shows("Add to cleanup list"));
+    session.click("Details");
+    assert!(session.shows("11.0 GB on disk"));
+    session.click("Add to cleanup list");
+    assert_eq!(session.app.cleanup_paths(), [films]);
+    assert!(session.shows("Review cleanup, 11.0 GB"));
+    session.click("Hide details");
+    assert!(!session.shows("Remove from cleanup list"));
+    session.click("Details");
+    session.click("Remove from cleanup list");
+    assert!(session.shows("Cleanup · 0"));
+}
+
+#[test]
 fn an_item_goes_from_the_map_through_the_review_to_the_trash_and_back() {
     let mut session = Session::with_files(&[
         ("Films/long", 9_000_000_000),
         ("Films/short", 2_000_000_000),
         ("notes", 1_000_000_000),
     ]);
-    assert!(session.shows("Cleanup list is empty"));
+    assert!(session.shows("Cleanup · 0"));
     session.list("Films/long");
     assert!(session.shows("In cleanup list"));
     assert!(session.shows("Remove from cleanup list"));
@@ -338,7 +363,7 @@ fn an_item_goes_from_the_map_through_the_review_to_the_trash_and_back() {
     assert!(session.shows("is back where it was."));
     session.press(Key::Escape);
     session.send(vec![]);
-    assert!(session.shows("Cleanup list is empty"));
+    assert!(session.shows("Cleanup · 0"));
     assert!(session.shows("long"));
 }
 
@@ -374,7 +399,7 @@ fn emptying_removes_the_trash_and_the_way_back() {
     assert!(session.shows("The cleanup list and the trash are empty."));
     session.press(Key::Backspace);
     session.send(vec![]);
-    assert!(session.shows("Cleanup list is empty"));
+    assert!(session.shows("Cleanup · 0"));
 }
 
 #[test]
@@ -849,8 +874,8 @@ fn old_generations_go_from_the_nix_tab_through_the_review() {
     assert!(!session.shows("Remove old Nix packages"));
     session.press(Key::Escape);
     session.send(vec![]);
-    assert!(session.shows("Cleanup list is empty"));
-    assert!(session.shows("In the Nix store, with 5 system generations"));
+    assert!(session.shows("Cleanup · 0"));
+    assert!(session.shows("in the Nix store · 5 system generations"));
     assert!(session.shows("Keep the newest 5, free 0 MB"));
     assert!(!session.shows("Add to cleanup list"));
     assert!(!session.shows("library"));
@@ -1040,13 +1065,13 @@ fn what_a_program_started_using_is_kept_and_no_longer_offered() {
     let machine = FakeMachine::with_generations(3);
     let mut session = Session::with_store(&machine);
     machine.0.lock().unwrap().held = vec!["s1"];
-    assert!(session.shows("Safe to reclaim"));
+    assert!(session.shows("Potentially reclaimable"));
     session.click("Add to cleanup list");
     session.review();
     session.act("Hold to permanently remove 1 package");
     session.press(Key::Escape);
     session.send(vec![]);
-    assert!(!session.shows("Safe to reclaim"));
+    assert!(!session.shows("Potentially reclaimable"));
 }
 
 #[test]

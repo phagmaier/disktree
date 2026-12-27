@@ -3,8 +3,9 @@ mod cleaning;
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, CentralPanel, Color32, Context, CursorIcon, Event, Id, Painter, Rect, Role, Sense,
-    Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    self, CentralPanel, Color32, Context, CursorIcon, Event, EventFilter, Id, Key, Modifiers,
+    Painter, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2,
+    vec2,
 };
 
 use self::cleaning::{Cleaning, HeaderButton};
@@ -16,7 +17,7 @@ use crate::{
     map::{Map, Request},
     motion::Motion,
     nix::{Nix, STORE},
-    panel::{Panel, View},
+    panel::{Panel, View, style_scroll_bar},
     path_bar,
     reclaim::Reclaimable,
     sample,
@@ -32,20 +33,16 @@ const SAMPLE_HOME: &str = "/home/phagmaier";
 const GENERATIONS_KEPT_AT_FIRST: usize = 5;
 const SIDE: f32 = 24.0;
 const LINE_HEIGHT: f32 = 19.6;
-const TOP_ROW: Rect = Rect::from_min_max(pos2(0.0, 18.0), pos2(0.0, 61.7));
-const TOP_ROW_GAP: f32 = 12.0;
 const BUTTON_HEIGHT: f32 = 39.6;
-const HEADER_GAP: f32 = 28.0;
-const CAPACITY_HEIGHT: f32 = 12.0;
-const LEGEND_GAP: f32 = 12.0;
 const LEGEND_LINE: f32 = 18.2;
 const LEGEND_ROW_GAP: f32 = 6.0;
-const NOTICE_GAP: f32 = 10.0;
-const HEADER_BOTTOM_PADDING: f32 = 14.0;
 const MAP_MARGIN: f32 = 12.0;
 const PANEL_WIDTH: f32 = 372.0;
 const NARROW_WINDOW: f32 = 1000.0;
-const NARROW_MAP_SHARE: f32 = 1.15 / 2.15;
+const DIVIDER_HEIGHT: f32 = 16.0;
+const MIN_MAP_PANE: f32 = 150.0;
+const MIN_LIST_PANE: f32 = 240.0;
+const DIVIDER_STEP: f32 = 24.0;
 
 const FREE: TextStyle = TextStyle::new(46.0, 800.0).tracked(-0.03);
 const FREE_LABEL: TextStyle = TextStyle::new(20.0, 600.0).tracked(-0.01);
@@ -87,6 +84,7 @@ pub struct App {
     selection: Option<String>,
     map: Map,
     panel: Panel,
+    map_share: f32,
     motion: Motion,
     stripes: Stripes,
     totals: Vec<KindTotal>,
@@ -162,6 +160,7 @@ impl App {
             place,
             selection: None,
             panel: Panel::default(),
+            map_share: 0.5,
             motion: Motion::default(),
             totals: Vec::new(),
             reclaimable: Reclaimable::default(),
@@ -399,26 +398,22 @@ impl App {
             self.show_review(ui, body);
             return;
         }
-        let divider = Stroke::new(1.0, LINE);
         let is_narrow = window.width() < NARROW_WINDOW;
-        let (column, panel, right_margin) = if is_narrow {
-            let panel_top = body.top() + body.height() * NARROW_MAP_SHARE;
-            ui.painter().hline(body.x_range(), panel_top + 0.5, divider);
-            let panel = body.with_min_y(panel_top + 1.0);
-            (body.with_max_y(panel_top), panel, SIDE)
+        let (inside, panel) = if is_narrow {
+            let (column, panel) = self.stacked_panes(ui, body);
+            (column.shrink2(vec2(16.0, 0.0)), panel)
         } else {
             let panel_left = body.right() - PANEL_WIDTH;
             ui.painter()
-                .vline(panel_left + 0.5, body.y_range(), divider);
+                .vline(panel_left + 0.5, body.y_range(), Stroke::new(1.0, LINE));
             let panel = body.with_min_x(panel_left + 1.0);
-            (body.with_max_x(panel_left), panel, MAP_MARGIN)
+            let inside = Rect::from_min_max(
+                pos2(body.left() + SIDE, body.top()),
+                pos2(panel_left - MAP_MARGIN, body.bottom() - MAP_MARGIN),
+            );
+            (inside, panel)
         };
-
-        let inside = Rect::from_min_max(
-            pos2(column.left() + SIDE, column.top()),
-            column.max - vec2(right_margin, MAP_MARGIN),
-        );
-        let path = inside.with_max_y(inside.top() + path_bar::HEIGHT);
+        let path = inside.with_max_y(inside.top() + path_bar::height(is_narrow));
         let stage = inside.with_min_y(path.bottom());
         let from_path =
             path_bar::show(ui, &self.shown.tree, self.map.focus(), path).map(Request::Open);
@@ -480,93 +475,196 @@ impl App {
         }
     }
 
-    fn header(&self, ui: &Ui, window: Rect) -> (f32, bool) {
+    fn stacked_panes(&mut self, ui: &Ui, body: Rect) -> (Rect, Rect) {
+        let available = (body.height() - DIVIDER_HEIGHT).max(1.0);
+        let min = MIN_MAP_PANE.min(available * 0.4);
+        let max = (available - MIN_LIST_PANE).max(min);
+        let mut height = (available * self.map_share).clamp(min, max);
+        let handle = |height: f32| {
+            let top = body.top() + height;
+            body.with_min_y(top).with_max_y(top + DIVIDER_HEIGHT)
+        };
+        let id = Id::unique("divider");
+        let response = ui.interact(handle(height), id, Sense::click_and_drag());
+        response.widget_info(|| {
+            WidgetInfo::slider(
+                true,
+                (height / available * 100.0) as f64,
+                "Map height in percent. Drag or use Up and Down.",
+            )
+        });
+        let mut target = None;
+        if response.clicked() || response.dragged() {
+            response.request_focus();
+        }
+        if response.has_focus() {
+            let filter = EventFilter {
+                vertical_arrows: true,
+                ..Default::default()
+            };
+            ui.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
+            let pressed = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+            if pressed(Key::ArrowUp) {
+                target = Some(height - DIVIDER_STEP);
+            } else if pressed(Key::ArrowDown) {
+                target = Some(height + DIVIDER_STEP);
+            }
+        }
+        if response.dragged()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            target = Some(pointer.y - body.top() - DIVIDER_HEIGHT / 2.0);
+        }
+        if let Some(target) = target {
+            height = target.clamp(min, max);
+            self.map_share = height / available;
+            ui.ctx().request_repaint();
+        }
+        let area = handle(height);
+        let active = response.hovered() || response.dragged();
+        if active {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+        }
         let painter = ui.painter();
-        let left = window.left() + SIDE;
-        let right = window.right() - SIDE;
+        let center = area.center();
+        painter.hline(area.x_range(), center.y, Stroke::new(1.0, LINE));
+        let grip = Rect::from_center_size(center, vec2(52.0, 4.0));
+        painter.rect_filled(grip, 0.0, if active { INK } else { MID });
+        if response.has_focus() {
+            painter.rect_stroke(
+                grip.expand(4.0),
+                0.0,
+                Stroke::new(2.0, INK),
+                StrokeKind::Inside,
+            );
+        }
+        (body.with_max_y(area.top()), body.with_min_y(area.bottom()))
+    }
+
+    fn header(&self, ui: &mut Ui, window: Rect) -> (f32, bool) {
+        let painter = ui.painter();
+        let narrow = window.width() < NARROW_WINDOW;
+        let side = if narrow { 16.0 } else { SIDE };
+        let gap = if narrow { 12.0 } else { 28.0 };
+        let row_gap = if narrow { 6.0 } else { 12.0 };
+        let top = window.top() + if narrow { 8.0 } else { 18.0 };
+        let left = window.left() + side;
+        let right = window.right() - side;
         let Usage {
             capacity,
             used,
             free,
             ..
         } = self.usage;
-
-        let baseline = FREE.baseline_in_line(TOP_ROW.top(), TOP_ROW.height());
-        let mut x = write(
-            painter,
-            left,
-            baseline,
-            &format::whole_gigabytes(free),
-            FREE,
-            INK,
-        );
-        x = write(painter, x + 8.0, baseline, "free", FREE_LABEL, INK) + 28.0;
-        let line = 18.9;
-        let second = TOP_ROW.bottom() - line;
-        let first = BODY_STRONG.baseline_in_line(second - line, line);
-        let used_label = format!("{} used", format::size(used));
-        write(painter, x, first, &used_label, BODY_STRONG, INK);
-        let total_label = format!("of {}", format::whole_gigabytes(capacity));
-        let second = BODY.baseline_in_line(second, line);
-        write(painter, x, second, &total_label, BODY, MID);
+        let free_style = if narrow {
+            TextStyle::new(34.0, 800.0).tracked(-0.03)
+        } else {
+            FREE
+        };
+        let mut bottom = top + if narrow { BUTTON_HEIGHT } else { 43.7 };
+        let baseline = free_style.baseline_in_line(top, bottom - top);
+        let mut end = if capacity == 0 {
+            write(
+                painter,
+                left,
+                baseline,
+                "Disk usage pending",
+                FREE_LABEL,
+                INK,
+            )
+        } else {
+            let amount = write(
+                painter,
+                left,
+                baseline,
+                &format::size(free),
+                free_style,
+                INK,
+            );
+            write(painter, amount + 8.0, baseline, "free", FREE_LABEL, INK)
+        };
+        if capacity > 0 {
+            let used_label = format!("{} used", format::used_percent(used, capacity));
+            let sizes = format!("{} of {}", format::size(used), format::size(capacity));
+            let percent = text::measure(painter, &used_label, BODY_STRONG);
+            let totals = text::measure(painter, &sizes, BODY);
+            let width = percent.size().x.max(totals.size().x);
+            let x = if end + gap + width <= right {
+                end + gap
+            } else {
+                bottom += 2.0 * LINE_HEIGHT + row_gap;
+                left
+            };
+            let first = BODY_STRONG.baseline_in_line(bottom - 2.0 * LINE_HEIGHT, LINE_HEIGHT);
+            let second = BODY.baseline_in_line(bottom - LINE_HEIGHT, LINE_HEIGHT);
+            text::draw(painter, x, first, percent, INK);
+            text::draw(painter, x, second, totals, MID);
+            end = x + width;
+        }
 
         let review = self.header_button();
-        let cleanup = text::measure(painter, &review.label(), BUTTON);
+        let label = text::measure(painter, &review.label(), BUTTON);
         let status = text::measure(painter, &self.status_text(), BODY);
-        let button_width = cleanup.size().x + 32.0;
-        let status_width = status.size().x;
-        let both = status_width + HEADER_GAP + button_width;
-        let first_row_right = x + text::measure(painter, &used_label, BODY_STRONG)
-            .size()
-            .x
-            .max(text::measure(painter, &total_label, BODY).size().x);
-        let is_wrapped = first_row_right + HEADER_GAP + both > right;
-        let is_stacked = is_wrapped && left + both > right;
-        let mut row_bottom = TOP_ROW.bottom();
-        if is_stacked {
-            row_bottom += TOP_ROW_GAP + LINE_HEIGHT;
+        let button_width = label.size().x + if narrow { 22.0 } else { 32.0 };
+        let button_left = right - button_width;
+        if end + gap > button_left {
+            bottom += row_gap + BUTTON_HEIGHT;
+            end = left - gap;
         }
-        let status_bottom = row_bottom;
-        if is_wrapped {
-            row_bottom += TOP_ROW_GAP + BUTTON_HEIGHT;
-        }
-        let button_left = if is_stacked {
-            left
-        } else {
-            right - button_width
-        };
         let button = Rect::from_min_size(
-            pos2(button_left, row_bottom - BUTTON_HEIGHT),
+            pos2(button_left, bottom - BUTTON_HEIGHT),
             vec2(button_width, BUTTON_HEIGHT),
         );
-        let is_review_wanted = !self.is_reviewing() && show_review_button(ui, &review, button);
-        let status_left = if is_wrapped {
-            left
+        let is_review_wanted =
+            !self.is_reviewing() && show_review_button(ui, &review, button, label);
+        let status_left = button_left - gap - status.size().x;
+        let (x, y) = if status_left >= end + gap {
+            (status_left, button.center().y - LINE_HEIGHT / 2.0)
         } else {
-            button.left() - HEADER_GAP - status_width
+            bottom += row_gap + LINE_HEIGHT;
+            (left, bottom - LINE_HEIGHT)
         };
-        let status_top = if is_stacked {
-            status_bottom - LINE_HEIGHT
-        } else {
-            row_bottom - 27.6
-        };
-        let status_baseline = BODY.baseline_in_line(status_top, LINE_HEIGHT);
-        text::draw(painter, status_left, status_baseline, status, MID);
-
-        let capacity = Rect::from_min_max(
-            pos2(left, row_bottom + TOP_ROW_GAP),
-            pos2(right, row_bottom + TOP_ROW_GAP + CAPACITY_HEIGHT),
+        text::draw(
+            painter,
+            x,
+            BODY.baseline_in_line(y, LINE_HEIGHT),
+            status,
+            MID,
         );
-        self.capacity_bar(painter, capacity);
-        let mut bottom = self.legend(painter, capacity.bottom() + LEGEND_GAP, left, right);
+
+        let bar = Rect::from_min_size(
+            pos2(left, bottom + row_gap),
+            vec2(right - left, if narrow { 9.0 } else { 12.0 }),
+        );
+        self.capacity_bar(painter, bar);
+        bottom = self.legend(painter, bar.bottom() + row_gap, left, right);
         let limits = self.limits.as_ref().map(limits_text);
-        for paragraph in self.notice.iter().chain(&limits) {
-            let galley = text::wrap(painter, paragraph, BODY, right - left);
-            let height = galley.size().y;
-            painter.galley(pos2(left, bottom + NOTICE_GAP), galley, INK);
-            bottom += NOTICE_GAP + height;
+        if self.notice.is_some() || limits.is_some() {
+            let top = bottom + row_gap;
+            let area =
+                Rect::from_min_max(pos2(left, top), pos2(right, top + window.height() * 0.12));
+            let builder = UiBuilder::new().max_rect(area).id_salt("notices");
+            bottom = ui
+                .scope_builder(builder, |ui| {
+                    ui.set_clip_rect(area.intersect(ui.clip_rect()));
+                    style_scroll_bar(ui);
+                    ScrollArea::vertical()
+                        .min_scrolled_height(0.0)
+                        .show(ui, |ui| {
+                            for paragraph in self.notice.iter().chain(&limits) {
+                                let galley =
+                                    text::wrap(ui.painter(), paragraph, BODY, area.width() - 8.0);
+                                let (line, _) =
+                                    ui.allocate_exact_size(galley.size(), Sense::hover());
+                                ui.painter().galley(line.min, galley, INK);
+                            }
+                        })
+                        .inner_rect
+                        .bottom()
+                })
+                .inner;
         }
-        (bottom + HEADER_BOTTOM_PADDING, is_review_wanted)
+        (bottom + if narrow { 8.0 } else { 14.0 }, is_review_wanted)
     }
 
     fn status_text(&self) -> String {
@@ -585,29 +683,34 @@ impl App {
     }
 
     fn capacity_bar(&self, painter: &Painter, bar: Rect) {
-        let (left, right) = (bar.left(), bar.right());
-        let segment = |from: f32, to: f32| Rect::from_x_y_ranges(from..=to, bar.y_range());
+        painter.rect_filled(bar, 0.0, LINE);
+        if self.usage.capacity == 0 || bar.width() < 1.0 {
+            return;
+        }
+        let scale = bar.width() / self.usage.capacity as f32;
+        let free_width = if self.usage.free == 0 {
+            0.0
+        } else {
+            (self.usage.free as f32 * scale).clamp(1.0, bar.width())
+        };
+        let free_start = bar.right() - free_width;
+        if free_width > 0.0 {
+            painter.rect_filled(bar.with_min_x(free_start), 0.0, INK);
+        }
         let shown = self.shown.tree.node(self.shown.tree.root()).bytes;
-        let fitted = (self.usage.used as f32 / shown.max(1) as f32).min(1.0);
-        let scale = (right - left) / self.usage.capacity.max(1) as f32;
-        let mut x = left;
+        let used_width = (self.usage.used as f32 * scale).min(free_start - bar.left());
+        let scale = scale.min(used_width / shown.max(1) as f32);
+        let mut x = bar.left();
         for total in self.totals.iter().filter(|total| total.bytes > 0) {
-            let width = (total.bytes as f32 * fitted * scale).max(3.0);
-            painter.rect_filled(segment(x, x + width), 0.0, kind_color(total.kind));
-            x += width + 2.0;
+            let end = x + total.bytes as f32 * scale;
+            let gap = ((end - x) * 0.15).min(2.0);
+            painter.rect_filled(
+                bar.with_min_x(x).with_max_x(end - gap),
+                0.0,
+                kind_color(total.kind),
+            );
+            x = end;
         }
-        let used_right = left + self.usage.used as f32 * scale;
-        if used_right > x + 1.0 {
-            painter.rect_filled(segment(x, used_right), 0.0, LINE);
-            x = used_right + 2.0;
-        }
-        painter.rect(
-            segment(x, right),
-            0.0,
-            SURFACE,
-            Stroke::new(1.0, LINE),
-            StrokeKind::Inside,
-        );
     }
 
     fn legend(&self, painter: &Painter, mut top: f32, left: f32, right: f32) -> f32 {
@@ -623,7 +726,7 @@ impl App {
             })
             .chain((self.reclaimable.total > 0).then(|| {
                 let amount = format::size(self.reclaimable.total);
-                (LegendMark::Stripes, "Safe to reclaim", amount)
+                (LegendMark::Stripes, "Potentially reclaimable", amount)
             }))
             .chain(
                 self.limits
@@ -660,16 +763,20 @@ impl App {
     }
 }
 
-fn show_review_button(ui: &Ui, button: &HeaderButton, area: Rect) -> bool {
+fn show_review_button(
+    ui: &Ui,
+    button: &HeaderButton,
+    area: Rect,
+    label: Arc<egui::Galley>,
+) -> bool {
     let is_enabled = !matches!(button, HeaderButton::Nothing);
     let sense = if is_enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let label = button.label();
     let response = ui.interact(area, Id::unique("review cleanup"), sense);
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, is_enabled, &label));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, is_enabled, label.text()));
     let is_hovered = is_enabled && response.hovered();
     if is_hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -683,8 +790,13 @@ fn show_review_button(ui: &Ui, button: &HeaderButton, area: Rect) -> bool {
     let painter = ui.painter();
     painter.rect(area, 0.0, fill, edge, StrokeKind::Inside);
     let baseline = BUTTON.baseline_in_line(area.top() + 10.0, LINE_HEIGHT);
-    let label = text::measure(painter, &label, BUTTON);
-    text::draw(painter, area.left() + 16.0, baseline, label, color);
+    text::draw(
+        painter,
+        area.center().x - label.size().x / 2.0,
+        baseline,
+        label,
+        color,
+    );
     if response.has_focus() {
         let ring = Stroke::new(2.0, INK);
         painter.rect_stroke(area.expand(4.0), 0.0, ring, StrokeKind::Inside);

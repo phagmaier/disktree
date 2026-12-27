@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use eframe::egui::{
-    CursorIcon, Id, Pos2, Rect, Response, Role, ScrollArea, Sense, Slider, Stroke, StrokeKind, Ui,
-    UiBuilder, WidgetInfo,
+    CursorIcon, Galley, Id, Pos2, Rect, Response, Role, ScrollArea, Sense, Slider, Stroke,
+    StrokeKind, Ui, UiBuilder, WidgetInfo,
     accesskit::Live,
     pos2,
     style::{HandleShape, ScrollStyle},
@@ -47,6 +49,7 @@ const SLIDER_RAIL: f32 = 4.0;
 const SLIDER_HANDLE_RATIO: f32 = 0.5;
 const BUTTON_ABOVE: f32 = 10.0;
 const REMOVED_OPACITY: f32 = 0.62;
+const SUMMARY_HEIGHT: f32 = 40.0;
 const DETAIL_RULE: f32 = 2.0;
 const DETAIL_GAP: f32 = 4.0;
 const DETAIL_NAME_HEIGHT: f32 = 23.8;
@@ -63,6 +66,8 @@ pub struct Panel {
     tab: Tab,
     largest: Vec<NodeId>,
     follows_focus: bool,
+    list_height: f32,
+    folder_expanded: bool,
 }
 
 pub struct View<'a> {
@@ -177,19 +182,37 @@ impl Panel {
 
     pub fn follow_focus(&mut self) {
         self.follows_focus = true;
+        self.folder_expanded = false;
     }
 
     pub fn show(&mut self, ui: &mut Ui, view: &View, area: Rect) -> Reaction {
         let tabs = area.with_max_y(area.top() + TAB_HEIGHT);
         let chosen_tab = tabs::show(ui, self.tab, tabs);
-        let detail = show_detail(ui, view, area.with_min_y(tabs.bottom()));
-        let list = Rect::from_min_max(tabs.left_bottom(), pos2(area.right(), detail.top));
+        let content = area.with_min_y(tabs.bottom());
+        let folder = view.selected.is_none();
+        self.folder_expanded &= folder;
+        let expanded = !folder || self.folder_expanded;
+        let summary_height = if folder { SUMMARY_HEIGHT } else { 0.0 };
+        let detail = expanded.then(|| measure_detail(ui, view, content.width()));
+        let room = (content.height() - summary_height - ROW_HEIGHT - LIST_PADDING).max(0.0);
+        let height = detail
+            .as_ref()
+            .map_or(0.0, |detail| detail.height.min(room));
+        let top = (area.bottom() - height - summary_height).round();
+        let list = content.with_max_y(top);
+        self.follows_focus |= list.height() < self.list_height;
+        self.list_height = list.height();
         let reaction = self.show_list(ui, view, list);
         self.follows_focus = false;
-        let from_detail = detail.button.and_then(|(position, label, change)| {
-            let button = Button::new(Id::unique("detail action"), label);
-            button.show(ui, position).then_some(change)
-        });
+        if folder {
+            let summary = area.with_min_y(top).with_max_y(top + SUMMARY_HEIGHT);
+            if show_summary(ui, view, summary, expanded) {
+                self.folder_expanded = !expanded;
+                ui.ctx().request_repaint();
+            }
+        }
+        let from_detail =
+            detail.and_then(|detail| detail.show(ui, view, area.with_min_y(top + summary_height)));
         Reaction {
             tab: chosen_tab.or(reaction.tab),
             list_change: from_detail.or(reaction.list_change),
@@ -235,7 +258,7 @@ impl Panel {
             text::paragraph(ui.painter(), &parts, text_width, LINE_HEIGHT, most_rows)
         };
         let is_empty = parts.iter().all(|part| part.rows.is_empty());
-        let subtitle = paragraph(ui, &subtitle, if is_empty { 4 } else { 1 });
+        let subtitle = paragraph(ui, &subtitle, if is_empty { usize::MAX } else { 2 });
         let mut bottom = SUBTITLE_TOP + subtitle.size().y;
         let facts_top = bottom + LIST_GAP;
         if !facts.is_empty() {
@@ -354,14 +377,28 @@ impl Panel {
     fn largest_items(&self, view: &View) -> Listing {
         let tree = view.tree;
         let open = tree.node(view.open);
-        let subtitle = if self.largest.is_empty() {
-            "Nothing measured here yet".to_owned()
-        } else {
-            let place = match open.parent {
-                None => "the whole disk",
-                Some(_) => tree.title(view.open),
+        if self.largest.is_empty() {
+            let (title, subtitle) = if view.is_scanning {
+                ("Measuring files", "Nothing measured here yet.")
+            } else {
+                (
+                    "No files to show",
+                    "No files taking up space were found here.",
+                )
             };
-            format!("In {place}, {}", format::size(open.bytes))
+            return Listing {
+                title: title.to_owned(),
+                subtitle: subtitle.to_owned(),
+                ..Listing::default()
+            };
+        }
+        let place = match open.parent {
+            None => "the whole disk",
+            Some(_) => tree.title(view.open),
+        };
+        let subtitle = match self.largest.len() {
+            1 => format!("1 file in {place}"),
+            count => format!("{count} largest files in {place}"),
         };
         let row = |&item: &NodeId| {
             let node = tree.node(item);
@@ -383,7 +420,7 @@ impl Panel {
             }
         };
         Listing {
-            title: "Biggest items".to_owned(),
+            title: format::size(open.bytes),
             subtitle,
             parts: vec![Part {
                 rows: self.largest.iter().map(row).collect(),
@@ -396,7 +433,7 @@ impl Panel {
 
 fn changed_items(view: &View) -> Listing {
     let empty = |subtitle: &str| Listing {
-        title: "Changed".to_owned(),
+        title: "No comparison yet".to_owned(),
         subtitle: subtitle.to_owned(),
         ..Listing::default()
     };
@@ -458,7 +495,10 @@ fn reclaimable_items(view: &View) -> Listing {
     let Reclaimable { total, sections } = view.reclaimable;
     if sections.is_empty() {
         let (title, subtitle) = if view.is_scanning {
-            ("Reclaim", "Nothing found yet. This scan is still running.")
+            (
+                "Looking for space",
+                "Nothing found yet. This scan is still running.",
+            )
         } else {
             (
                 "Nothing to reclaim",
@@ -473,7 +513,7 @@ fn reclaimable_items(view: &View) -> Listing {
     }
     Listing {
         title: format::size(*total),
-        subtitle: "Can go without losing your own files".to_owned(),
+        subtitle: "Review what can be removed and what you'll lose.".to_owned(),
         parts: sections
             .iter()
             .map(|section| reclaimable_group(view, section))
@@ -559,7 +599,7 @@ fn group_action(view: &View, section: &Section) -> Option<Action> {
 
 fn nix_generations(view: &View) -> Listing {
     let empty = |subtitle: &str| Listing {
-        title: "Nix".to_owned(),
+        title: "No store data".to_owned(),
         subtitle: subtitle.to_owned(),
         ..Listing::default()
     };
@@ -597,16 +637,18 @@ fn nix_generations(view: &View) -> Listing {
             kind: Kind::Nix,
         }
     };
+    let total = format::size(store.total());
+    let freed = format::size(store.freed(kept));
     Listing {
-        title: format::size(store.total()),
+        title: format!("{freed} to free"),
         subtitle: match generations.len() {
-            1 => "In the Nix store, with 1 system generation".to_owned(),
-            count => format!("In the Nix store, with {count} system generations"),
+            1 => format!("{total} in the Nix store · 1 system generation"),
+            count => format!("{total} in the Nix store · {count} system generations"),
         },
         facts: Share::ALL
             .map(|share| (share.describe(), format::size(store.share(share))))
             .into(),
-        choice: (!generations.is_empty()).then(|| Choice::between(store, kept)),
+        choice: (!generations.is_empty()).then(|| Choice::between(store, kept, freed)),
         parts: vec![
             Part {
                 action: store
@@ -641,12 +683,12 @@ fn collect_action(is_listed: bool) -> Action {
 }
 
 impl Choice {
-    fn between(store: &Store, kept: usize) -> Self {
+    fn between(store: &Store, kept: usize, freed: String) -> Self {
         let unused = store.share(Share::Unused);
         Self {
             kept,
             most: store.generations.len(),
-            freed: format::size(store.freed(kept)),
+            freed,
             note: (unused > 0)
                 .then(|| format!("Includes {} not used by anything", format::size(unused))),
         }
@@ -875,12 +917,111 @@ fn show_row(ui: &Ui, row: &Row, share: f32, is_selected: bool, area: Rect) -> Re
     response
 }
 
+fn show_summary(ui: &Ui, view: &View, area: Rect, expanded: bool) -> bool {
+    let name = view.tree.title(view.open);
+    let bytes = view.tree.node(view.open).bytes;
+    let summary = if expanded || bytes == 0 {
+        name.to_owned()
+    } else {
+        format!("{name} · {}", format::size(bytes))
+    };
+    let action = if expanded { "Hide details" } else { "Details" };
+    let response = ui
+        .interact(area, Id::unique("folder summary"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    response
+        .widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{summary}, {action}")));
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_expanded(expanded));
+    let painter = ui.painter_at(area);
+    let fill = if response.hovered() { HOVER } else { SURFACE };
+    painter.rect_filled(area, 0.0, fill);
+    painter.hline(area.x_range(), area.top() + 0.5, Stroke::new(1.0, LINE));
+    let baseline = STRONG.baseline_in_line(area.top(), area.height());
+    let label = text::measure(&painter, action, STRONG);
+    let right = area.right() - SIDE - label.size().x;
+    let room = right - COLUMN_GAP - area.left() - SIDE;
+    if let Some(title) = text::fit_end(&painter, &summary, BODY, room) {
+        text::draw(&painter, area.left() + SIDE, baseline, title, MID);
+    }
+    text::draw(&painter, right, baseline, label, INK);
+    if response.has_focus() {
+        painter.rect_stroke(area, 0.0, Stroke::new(2.0, INK), StrokeKind::Inside);
+    }
+    response.clicked()
+}
+
 struct Detail {
-    top: f32,
+    path_id: Id,
+    standing: Option<&'static str>,
+    height: f32,
+    lines: Vec<(f32, Arc<Galley>)>,
     button: Option<(Pos2, &'static str, ListChange)>,
 }
 
-fn show_detail(ui: &Ui, view: &View, area: Rect) -> Detail {
+impl Detail {
+    fn show(self, ui: &mut Ui, view: &View, area: Rect) -> Option<ListChange> {
+        let shown = view.selected.unwrap_or(view.open);
+        let response = ui.interact(area, Id::unique("detail"), Sense::hover());
+        response.widget_info(|| {
+            let mut label = view.tree.title(shown).to_owned();
+            for (_, line) in self.lines.iter().skip(usize::from(view.selected.is_some())) {
+                label.push_str(", ");
+                label.push_str(line.text());
+            }
+            if view.is_narrow {
+                if let Some(cost) = view.tree.node(shown).reclaim {
+                    label.push_str(", ");
+                    label.push_str(cost.cost());
+                }
+                if let Some(reason) = self.standing {
+                    label.push_str(", ");
+                    label.push_str(reason);
+                }
+            }
+            WidgetInfo::labeled(Role::Label, true, label)
+        });
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
+        ui.painter().rect_filled(area, 0.0, SURFACE);
+        if view.selected.is_some() {
+            ui.painter()
+                .rect_filled(area.with_max_y(area.top() + DETAIL_RULE), 0.0, INK);
+        }
+        let builder = UiBuilder::new().max_rect(area).id_salt("details");
+        ui.scope_builder(builder, |ui| {
+            ui.set_clip_rect(area.intersect(ui.clip_rect()));
+            style_scroll_bar(ui);
+            ScrollArea::vertical()
+                .id_salt(self.path_id)
+                .min_scrolled_height(0.0)
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    let (block, _) =
+                        ui.allocate_exact_size(vec2(area.width(), self.height), Sense::hover());
+                    for (baseline, line) in self.lines {
+                        text::draw(
+                            ui.painter(),
+                            block.left() + SIDE,
+                            block.top() + baseline,
+                            line,
+                            MID,
+                        );
+                    }
+                    self.button.and_then(|(position, label, change)| {
+                        let button = Button::new(Id::unique("detail action"), label);
+                        button
+                            .show(ui, position + block.min.to_vec2())
+                            .then_some(change)
+                    })
+                })
+                .inner
+        })
+        .inner
+    }
+}
+
+fn measure_detail(ui: &Ui, view: &View, panel_width: f32) -> Detail {
     let tree = view.tree;
     let shown = view.selected.unwrap_or(view.open);
     let node = tree.node(shown);
@@ -921,27 +1062,48 @@ fn show_detail(ui: &Ui, view: &View, area: Rect) -> Detail {
         .as_ref()
         .filter(|_| view.is_narrow)
         .map_or(0.0, |(_, size, _)| size.x + COLUMN_GAP);
-    let width = area.width() - SIDE * 2.0;
-    let mut lines = vec![
-        (
+    let width = panel_width - SIDE * 2.0;
+    let mut lines = Vec::new();
+    if view.selected.is_some() {
+        lines.push((
             DETAIL_NAME.baseline_in_line(0.0, DETAIL_NAME_HEIGHT),
             text::paragraph(
                 painter,
                 &[(name, DETAIL_NAME, INK)],
                 width - beside,
                 DETAIL_NAME_HEIGHT,
-                2,
+                usize::MAX,
             ),
+        ));
+    }
+    let path_width = if lines.is_empty() {
+        width - beside
+    } else {
+        width
+    };
+    lines.push((
+        BODY.baseline_in_line(0.0, LINE_HEIGHT),
+        text::paragraph(
+            painter,
+            &[(&path, BODY, MID)],
+            path_width,
+            LINE_HEIGHT,
+            usize::MAX,
         ),
-        (
+    ));
+    lines.push((
+        BODY.baseline_in_line(0.0, LINE_HEIGHT),
+        text::paragraph(painter, &size, width, LINE_HEIGHT, 2),
+    ));
+    if view.selected.is_some() {
+        let whole = tree.node(view.open).bytes.max(1);
+        let share = format::share(node.bytes as f64 / whole as f64);
+        let share = format!("{share} of this view");
+        lines.push((
             BODY.baseline_in_line(0.0, LINE_HEIGHT),
-            text::paragraph(painter, &[(&path, BODY, MID)], width, LINE_HEIGHT, 3),
-        ),
-        (
-            BODY.baseline_in_line(0.0, LINE_HEIGHT),
-            text::paragraph(painter, &size, width, LINE_HEIGHT, 2),
-        ),
-    ];
+            text::paragraph(painter, &[(&share, BODY, MID)], width, LINE_HEIGHT, 1),
+        ));
+    }
     let cost = node.reclaim.map(Reclaim::cost);
     let shown_cost = cost.filter(|_| !view.is_narrow);
     let shown_standing = standing.filter(|_| !view.is_narrow);
@@ -957,53 +1119,33 @@ fn show_detail(ui: &Ui, view: &View, area: Rect) -> Detail {
     } else {
         (14.0, 18.0)
     };
-    let least_name_height = if beside > 0.0 { button::HEIGHT } else { 0.0 };
-    let text_height: f32 = lines.iter().map(|(_, line)| line.size().y).sum();
-    let below_name = (least_name_height - lines[0].1.size().y).max(0.0);
-    let gaps = DETAIL_GAP * (lines.len() - 1) as f32;
-    let button_height = button
-        .as_ref()
-        .filter(|_| !view.is_narrow)
-        .map_or(0.0, |(_, size, _)| BUTTON_ABOVE + size.y);
-    let height = DETAIL_RULE + above + text_height + below_name + gaps + button_height + below;
-    let top = (area.bottom() - height).max(area.top()).round();
-    let block = area.with_min_y(top);
-    let painter = ui.painter_at(block);
-    painter.rect_filled(block, 0.0, SURFACE);
-    painter.rect_filled(block.with_max_y(top + DETAIL_RULE), 0.0, INK);
-    let mut y = top + DETAIL_RULE + above;
-    for (position, (baseline, line)) in lines.into_iter().enumerate() {
-        let line_height = line.size().y;
-        text::draw(&painter, block.left() + SIDE, y + baseline, line, MID);
-        y += line_height + DETAIL_GAP;
-        if position == 0 {
-            y += below_name;
-        }
+    let mut y = DETAIL_RULE + above;
+    for (index, (baseline, line)) in lines.iter_mut().enumerate() {
+        *baseline += y;
+        let beside_button = index == 0 && beside > 0.0;
+        let height = if beside_button {
+            line.size().y.max(button::HEIGHT)
+        } else {
+            line.size().y
+        };
+        y += height + DETAIL_GAP;
     }
-
-    let response = ui.interact(block, Id::unique("detail"), Sense::hover());
-    response.widget_info(|| {
-        let size: String = size.iter().map(|(part, ..)| *part).collect();
-        let notes = cost.into_iter().chain(note.as_deref()).chain(standing);
-        let notes: Vec<_> = notes.collect();
-        let notes = notes.join(". ");
-        WidgetInfo::labeled(
-            Role::Label,
-            true,
-            format!("{name}, {path}, {size}. {notes}"),
-        )
+    y -= DETAIL_GAP;
+    let button = button.map(|(label, size, change)| {
+        let position = if view.is_narrow {
+            pos2(panel_width - SIDE - size.x, DETAIL_RULE + above)
+        } else {
+            let position = pos2(SIDE, y + BUTTON_ABOVE);
+            y += BUTTON_ABOVE + size.y;
+            position
+        };
+        (position, label, change)
     });
-    ui.ctx()
-        .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
     Detail {
-        top,
-        button: button.map(|(label, size, change)| {
-            let position = if view.is_narrow {
-                pos2(block.right() - SIDE - size.x, top + DETAIL_RULE + above)
-            } else {
-                pos2(block.left() + SIDE, y - DETAIL_GAP + BUTTON_ABOVE)
-            };
-            (position, label, change)
-        }),
+        path_id: Id::unique(path),
+        standing,
+        height: y + below,
+        lines,
+        button,
     }
 }

@@ -10,7 +10,9 @@ use crate::{
     tree::{NodeId, Tree},
 };
 
-pub const HEIGHT: f32 = 44.0;
+pub fn height(narrow: bool) -> f32 {
+    if narrow { 34.0 } else { 44.0 }
+}
 
 const LINE_HEIGHT: f32 = 19.6;
 const PADDING: f32 = 7.0;
