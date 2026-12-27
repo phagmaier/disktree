@@ -1,3 +1,5 @@
+mod location;
+
 use std::sync::Arc;
 
 use eframe::egui::{
@@ -68,6 +70,7 @@ pub struct Panel {
     follows_focus: bool,
     list_height: f32,
     folder_expanded: bool,
+    location: location::Location,
 }
 
 pub struct View<'a> {
@@ -193,8 +196,10 @@ impl Panel {
         self.folder_expanded &= folder;
         let expanded = !folder || self.folder_expanded;
         let summary_height = if folder { SUMMARY_HEIGHT } else { 0.0 };
-        let detail = expanded.then(|| measure_detail(ui, view, content.width()));
-        let room = (content.height() - summary_height - ROW_HEIGHT - LIST_PADDING).max(0.0);
+        let detail =
+            expanded.then(|| measure_detail(ui, view, content.width(), &mut self.location));
+        let list_min = LIST_PADDING + SUBTITLE_TOP + LINE_HEIGHT + LIST_GAP + ROW_HEIGHT / 2.0;
+        let room = (content.height() - summary_height - list_min).max(0.0);
         let height = detail
             .as_ref()
             .map_or(0.0, |detail| detail.height.min(room));
@@ -211,8 +216,14 @@ impl Panel {
                 ui.ctx().request_repaint();
             }
         }
-        let from_detail =
-            detail.and_then(|detail| detail.show(ui, view, area.with_min_y(top + summary_height)));
+        let from_detail = detail.and_then(|detail| {
+            detail.show(
+                ui,
+                view,
+                area.with_min_y(top + summary_height),
+                &mut self.location,
+            )
+        });
         Reaction {
             tab: chosen_tab.or(reaction.tab),
             list_change: from_detail.or(reaction.list_change),
@@ -957,10 +968,17 @@ struct Detail {
     height: f32,
     lines: Vec<(f32, Arc<Galley>)>,
     button: Option<(Pos2, &'static str, ListChange)>,
+    location: Option<location::Actions>,
 }
 
 impl Detail {
-    fn show(self, ui: &mut Ui, view: &View, area: Rect) -> Option<ListChange> {
+    fn show(
+        self,
+        ui: &mut Ui,
+        view: &View,
+        area: Rect,
+        location: &mut location::Location,
+    ) -> Option<ListChange> {
         let shown = view.selected.unwrap_or(view.open);
         let response = ui.interact(area, Id::unique("detail"), Sense::hover());
         response.widget_info(|| {
@@ -1008,8 +1026,11 @@ impl Detail {
                             MID,
                         );
                     }
+                    if let Some(actions) = self.location {
+                        actions.show(ui, block.min, location);
+                    }
                     self.button.and_then(|(position, label, change)| {
-                        let button = Button::new(Id::unique("detail action"), label);
+                        let button = Button::new(self.path_id.with("detail action"), label);
                         button
                             .show(ui, position + block.min.to_vec2())
                             .then_some(change)
@@ -1021,11 +1042,17 @@ impl Detail {
     }
 }
 
-fn measure_detail(ui: &Ui, view: &View, panel_width: f32) -> Detail {
+fn measure_detail(
+    ui: &Ui,
+    view: &View,
+    panel_width: f32,
+    location: &mut location::Location,
+) -> Detail {
     let tree = view.tree;
     let shown = view.selected.unwrap_or(view.open);
     let node = tree.node(shown);
     let path = tree.path(shown);
+    let path_id = Id::unique(&path);
     let name = tree.title(shown);
     let on_disk = format::size(node.bytes);
     let listed = format::size(node.listed);
@@ -1053,7 +1080,7 @@ fn measure_detail(ui: &Ui, view: &View, panel_width: f32) -> Detail {
             (ListChange::Remove(_), false) => "Remove from cleanup list",
             (ListChange::Remove(_), true) => "Remove from list",
         };
-        let size = Button::new(Id::unique("detail action"), label).size(ui.painter());
+        let size = Button::new(path_id.with("detail action"), label).size(ui.painter());
         (label, size, change)
     });
 
@@ -1141,8 +1168,11 @@ fn measure_detail(ui: &Ui, view: &View, panel_width: f32) -> Detail {
         };
         (position, label, change)
     });
+    let location = (!tree.is_accounting(shown))
+        .then(|| location::Actions::measure(ui, path, path_id, width, &mut y, location));
     Detail {
-        path_id: Id::unique(path),
+        path_id,
+        location,
         standing,
         height: y + below,
         lines,

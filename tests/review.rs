@@ -607,7 +607,7 @@ fn holding_anything_outside_the_review_screen_never_starts_an_action() {
             assert!(session.at(path).exists(), "{path} after stop {stop}");
         }
     }
-    let (header, folders, map, tabs, rows, detail) = (7, 1, 1, 4, 3, 1);
+    let (header, folders, map, tabs, rows, detail) = (7, 1, 1, 4, 3, 3);
     assert_eq!(names.len(), header + folders + map + tabs + rows + detail);
 }
 

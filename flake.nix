@@ -32,6 +32,8 @@
         nativeBuildInputs = [ pkgs.pkg-config ];
         nativeCheckInputs = [ pkgs.btrfs-progs pkgs.util-linux ];
         buildInputs = [ pkgs.sqlite ];
+        DISKTREE_WL_COPY = lib.getExe' pkgs.wl-clipboard "wl-copy";
+        DISKTREE_GIO = lib.getExe' pkgs.glib "gio";
         cargoBuildFlags = [ "--workspace" "--bins" "--examples" ];
         cargoTestFlags = [ "--workspace" ];
         postInstall = ''

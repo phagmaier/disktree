@@ -4,19 +4,14 @@ Spec: [SPEC.md](SPEC.md)
 
 ## Status
 
-- Next: DT-016
-- Last done: DT-015.
+- Next: DT-017
+- Last done: DT-016.
 - At the user's next cleanup, if they remove generations twice within five minutes, check that the second removal asks for the password again. Don't remove generations just to test this.
 - To try a real scan without installing the module, build with `cargo build --release --workspace --bins --examples` and pass `scanner/run-with-access.sh` to the `scan_report`, `zoom_frames` or `launch_time` example. These add to the saved scans in `~/.local/state/disktree` unless `XDG_STATE_HOME` points elsewhere. The module's own check is `nix build .#checks.x86_64-linux.module`.
 
 ## M3.5 — Refine the native UI
 
 Keep Blocks and Graphite. The revised spec takes precedence over the HTML prototype. Use `App::sample` and `fixtures/sample.json` for visual work. For cleanup use temporary homes and the fake Nix machine in `tests/review.rs`, never real files, generations or garbage collection.
-
-- [ ] DT-016 — File discovery
-  - Spec: Navigation and file discovery, Acceptance. Uses DT-014 details and DT-015 navigation. Files: `src/app.rs`, `src/tree.rs`, `src/panel.rs`, `src/map.rs`.
-  - Add Ctrl+F and its help entry, keyboard and pointer result selection, Copy path and Open containing folder. Search the displayed tree, not the filesystem. Keep typing responsive on large scans; discard obsolete results on query or scan changes.
-  - Check: `tests/navigation.rs` and `tests/scan_window.rs` with duplicate filenames, a joined folder, a hashed store path, no match and a disappearing result. Confirm Escape restores focus and typing spaces or `?` doesn't affect the map or cleanup. In the native app copy a full path and open a temporary file's parent, including spaces in the name. Check missing folders and unavailable actions on Other.
 
 - [ ] DT-017 — Cleanup experience
   - Spec: Reclaim, Nix, Cleanup. Uses the DT-014 header and panel. Files: `src/reclaim.rs`, `src/app.rs`, `src/panel.rs`, `src/app/cleaning.rs`, `src/review.rs`, `src/hold.rs`.

@@ -18,7 +18,8 @@ use disktree::{
 };
 use disktree_scanner::protocol::{Message, Subvolume, TOP_LEVEL};
 use eframe::egui::{
-    CentralPanel, Context, Event, Frame, Id, Modifiers, PointerButton, RawInput, Rect, Shape, pos2,
+    CentralPanel, Context, Event, Frame, Id, Key, Modifiers, PointerButton, RawInput, Rect, Shape,
+    pos2,
 };
 
 fn shown_text(app: &mut App, ctx: &Context) -> String {
@@ -326,6 +327,80 @@ fn a_refresh_keeps_the_selection_or_its_nearest_surviving_parent() {
     });
     assert_eq!(app.open_folder(), "/");
     assert_eq!(app.selected_item().as_deref(), Some("/var"));
+}
+
+#[test]
+fn replacing_the_scan_cannot_redirect_a_search_to_the_next_match() {
+    let ctx = Context::default();
+    let mut app = App::sample(&ctx);
+    app.show_update(update(&["srv", "var"], Progress::Finished, None));
+    let send = |app: &mut App, event| {
+        let input = RawInput {
+            events: vec![event],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| app.draw(ui))
+            .drop_without_applying_deltas();
+    };
+    let press = |key, modifiers| Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    send(&mut app, press(Key::F, Modifiers::CTRL));
+    send(&mut app, Event::Text("other file".into()));
+    assert!(shown_text(&mut app, &ctx).contains("/srv/other file"));
+    app.show_update(update(&["var"], Progress::Finished, None));
+    send(&mut app, press(Key::Enter, Modifiers::NONE));
+    let text = shown_text(&mut app, &ctx);
+    assert!(!text.contains("/srv/other file"));
+    assert!(text.contains("/var/other file"));
+    assert_eq!(app.selected_item(), None);
+    send(&mut app, press(Key::ArrowDown, Modifiers::NONE));
+    send(&mut app, press(Key::Enter, Modifiers::NONE));
+    assert_eq!(app.selected_item().as_deref(), Some("/var/other file"));
+}
+
+#[test]
+fn store_results_keep_the_hash_in_the_path_and_other_has_no_file_actions() {
+    let ctx = Context::default();
+    let mut app = App::sample(&ctx);
+    let mut items = Items::default();
+    let store = items.add(ROOT_ITEM, "nix/store", 0);
+    let name = "0123456789abcdfghijklmnpqrsvwxyz-firefox-145";
+    items.add(store, name, 1_000_000);
+    items.add(ROOT_ITEM, "Other", 2_000_000);
+    app.show_update(Update {
+        tree: Arc::new(Tree::new(&items, &[])),
+        ..update(&[], Progress::Finished, None)
+    });
+    let input = RawInput {
+        events: vec![
+            Event::Key {
+                key: Key::F,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL,
+            },
+            Event::Text("FIREFOX".into()),
+        ],
+        ..Default::default()
+    };
+    ctx.run_ui(input, |ui| app.draw(ui))
+        .drop_without_applying_deltas();
+    let text = shown_text(&mut app, &ctx);
+    assert!(text.lines().any(|line| line == "firefox-145"), "{text}");
+    assert!(text.contains(&format!("/nix/store/{name}")));
+
+    let mut app = App::sample(&ctx);
+    app.show_update(update(&["srv"], Progress::Finished, None));
+    app.reveal("/Other");
+    let text = shown_text(&mut app, &ctx);
+    assert_eq!(app.selected_item().as_deref(), Some("/Other"));
+    assert!(!text.contains("Copy path") && !text.contains("Open containing folder"));
 }
 
 #[test]

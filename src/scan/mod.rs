@@ -40,14 +40,13 @@ use crate::{
     kinds,
     nix::{Installed, Measured, Nix, has_store},
     reclaim,
-    tree::{Contents, Items, Kind, ROOT_ITEM, Tree},
+    tree::{Contents, Items, Kind, OTHER, ROOT_ITEM, Tree},
 };
 
 const SCANNER: &str = "/run/wrappers/bin/disktree-scan";
 const FIRST_LOOK: Duration = Duration::from_millis(700);
 const LEAST_PAUSE: Duration = Duration::from_secs(1);
 const PAUSE_PER_WORK: u32 = 3;
-const OTHER: &str = "Other";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Progress {

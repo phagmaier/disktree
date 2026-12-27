@@ -1,4 +1,5 @@
 mod cleaning;
+mod search;
 
 use std::sync::Arc;
 
@@ -8,7 +9,10 @@ use eframe::egui::{
     vec2,
 };
 
-use self::cleaning::{Cleaning, HeaderButton};
+use self::{
+    cleaning::{Cleaning, HeaderButton},
+    search::{Search, SearchAction},
+};
 use crate::{
     button::{self, Button},
     changes::{Changes, Comparison, Highlight},
@@ -56,8 +60,9 @@ const LEGEND_AMOUNT: TextStyle = TextStyle::new(13.0, 600.0);
 type Notify = Box<dyn Fn() + Send + Sync>;
 type StartScan = Box<dyn Fn(Option<Arc<Tree>>) -> Scan>;
 
-struct Help {
-    previous: Option<Id>,
+enum Overlay {
+    Help,
+    Search(Search),
 }
 
 enum LegendMark {
@@ -88,7 +93,7 @@ pub struct App {
     scan: Option<Scan>,
     waiting: Option<Update>,
     places: Places,
-    help: Option<Help>,
+    overlay: Option<Overlay>,
     return_focus: Option<Id>,
     map: Map,
     panel: Panel,
@@ -184,7 +189,7 @@ impl App {
             start_scan,
             waiting: None,
             places,
-            help: None,
+            overlay: None,
             return_focus: None,
             panel: Panel::default(),
             map_share: 0.5,
@@ -262,6 +267,9 @@ impl App {
     }
 
     fn show_new_tree(&mut self) {
+        if let Some(Overlay::Search(search)) = &mut self.overlay {
+            search.restart();
+        }
         self.count_kinds();
         self.highlight_listed();
         let tree = &self.shown.tree;
@@ -413,30 +421,46 @@ impl App {
         if ui.input(|input| input.events.iter().any(returned)) {
             self.motion.refresh();
         }
-        if let Some(id) = self.return_focus.take() {
-            ui.memory_mut(|memory| memory.request_focus(id));
-        }
-        if self.help.is_none()
-            && !self.is_reviewing()
-            && !ui.ctx().text_edit_focused()
-            && ui.input(|input| {
-                input.key_pressed(Key::Questionmark)
-                    || input
-                        .events
-                        .iter()
-                        .any(|event| matches!(event, Event::Text(text) if text == "?"))
-            })
-        {
-            self.help = Some(Help {
-                previous: ui.memory(|memory| memory.focused()),
-            });
-        }
-        if let Some(help) = &self.help {
-            if show_help(ui) {
-                self.return_focus = help.previous;
-                self.help = None;
-                ui.ctx().request_repaint();
+        if self.overlay.is_none() {
+            if let Some(id) = self.return_focus.take() {
+                ui.memory_mut(|memory| memory.request_focus(id));
             }
+            if !self.is_reviewing() && !ui.ctx().text_edit_focused() {
+                if ui.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::F)) {
+                    self.overlay = Some(Overlay::Search(Search::default()));
+                } else if ui.input(|input| {
+                    input.key_pressed(Key::Questionmark)
+                        || input
+                            .events
+                            .iter()
+                            .any(|event| matches!(event, Event::Text(text) if text == "?"))
+                }) {
+                    self.overlay = Some(Overlay::Help);
+                }
+                if self.overlay.is_some() {
+                    self.return_focus = ui.memory(|memory| memory.focused());
+                }
+            }
+        }
+        if let Some(overlay) = &mut self.overlay {
+            match overlay {
+                Overlay::Help if !show_help(ui) => return,
+                Overlay::Help => (),
+                Overlay::Search(search) => match search.show(ui, &self.shown.tree) {
+                    SearchAction::Continue => return,
+                    SearchAction::Cancel => (),
+                    SearchAction::Reveal(node) => {
+                        self.panel.switch_to(Tab::Largest);
+                        self.highlight = None;
+                        self.map.kind = None;
+                        self.open(self.shown.tree.node(node).parent.unwrap(), now);
+                        self.select(node);
+                        self.return_focus = Some(Id::unique("map"));
+                    }
+                },
+            }
+            self.overlay = None;
+            ui.ctx().request_repaint();
             return;
         }
         let window = ui.max_rect();
@@ -915,9 +939,10 @@ fn show_help(ui: &mut Ui) -> bool {
         ("Enter", "Open the selected folder"),
         ("Backspace", "Go up and select the folder you left"),
         ("Space", "Add to or remove from the cleanup list"),
+        ("Ctrl+F", "Search files, folders and Nix packages"),
         ("Tab / Shift+Tab", "Move focus between controls"),
         ("?", "Show keyboard shortcuts"),
-        ("Escape", "Dismiss help or go up"),
+        ("Escape", "Dismiss search or help, or go up"),
     ] {
         painter.hline(left..=left + width, y, Stroke::new(1.0, LINE));
         let action = text::wrap(painter, action, BODY, width - key_width);
@@ -1015,6 +1040,7 @@ impl eframe::App for App {
         CentralPanel::default()
             .frame(egui::Frame::NONE.fill(BACKGROUND))
             .show(ui, |ui| self.draw(ui));
+        self.panel.run_file_action(ui.ctx());
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

@@ -100,6 +100,18 @@ impl Session {
         self.app.open_folder()
     }
 
+    fn search(&mut self, query: &str) {
+        self.send(vec![Event::Key {
+            key: Key::F,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        }]);
+        self.send(vec![Event::Text(query.into())]);
+        self.settle();
+    }
+
     fn bounds(&self, name: &str) -> Rect {
         self.ctx.read_response(Id::unique(name)).unwrap().rect
     }
@@ -774,6 +786,7 @@ fn help_owns_input_until_escape_and_returns_focus_to_the_previous_control() {
     session.send(vec![Event::Text("?".into())]);
     session.settle();
     session.position_of("Keyboard shortcuts");
+    session.position_of("Ctrl+F");
     assert!(!session.outlines(INK).is_empty());
     session.press(Key::Backspace);
     session.press(Key::ArrowRight);
@@ -787,6 +800,74 @@ fn help_owns_input_until_escape_and_returns_focus_to_the_previous_control() {
     assert_eq!(session.ctx.memory(|memory| memory.focused()), Some(divider));
     assert_eq!(session.app.open_folder(), HOME);
     assert_eq!(session.selected(), Some(selected));
+    assert!(session.app.cleanup_paths().is_empty());
+}
+
+#[test]
+fn search_distinguishes_duplicate_names_and_reveals_the_choice_in_largest() {
+    let mut session = Session::with(WIDE, Motion::reduced());
+    session.app.zoom_to("/home/phagmaier/Videos", 0.0);
+    session.app.show_changed(0.0);
+    session.settle();
+    session.click(session.position_of("Media").center());
+    session.search("ArGe");
+    let first = "/home/phagmaier/Projects/tern/target";
+    let second = "/home/phagmaier/Projects/orbit-sim/target";
+    assert!(session.position_of(first).top() < session.position_of(second).top());
+    session.press(Key::ArrowDown);
+    session.press(Key::Enter);
+    assert_eq!(session.selected().as_deref(), Some(second));
+    assert!(session.dimmed_blocks().is_empty());
+    session.position_of("3 largest files in orbit-sim");
+    session.click(session.position_of("Changed").center());
+    assert_eq!(session.app.open_folder(), "/");
+    assert_eq!(session.selected(), None);
+}
+
+#[test]
+fn clicking_a_search_result_reveals_the_joined_folder() {
+    let mut session = Session::with([720.0, 900.0], Motion::reduced());
+    session.search("LOCAL");
+    let joined = "/home/phagmaier/.local/share";
+    session.click(session.position_of(joined).center());
+    session.settle();
+    assert_eq!(session.selected().as_deref(), Some(joined));
+    session.position_of("Copy path");
+    session.position_of("Open containing folder");
+    assert_eq!(session.press(Key::Enter), joined);
+}
+
+#[test]
+fn search_owns_text_keys_and_escape_restores_focus_without_navigating() {
+    let mut session = Session::with([720.0, 900.0], Motion::reduced());
+    session.press(Key::ArrowRight);
+    let selection = session.selected();
+    let divider = Id::unique("divider");
+    session
+        .ctx
+        .memory_mut(|memory| memory.request_focus(divider));
+    session.send(vec![]);
+    session.search("Hades");
+    for (key, text) in [(Key::Space, " "), (Key::Questionmark, "?")] {
+        session.send(vec![
+            Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+            Event::Text(text.into()),
+        ]);
+    }
+    session.press(Key::Enter);
+    session.position_of("No matches");
+    session.press(Key::Backspace);
+    session.position_of("/home/phagmaier/.local/share/Steam/Hades II");
+    session.press(Key::Escape);
+    assert_eq!(session.ctx.memory(|memory| memory.focused()), Some(divider));
+    assert_eq!(session.app.open_folder(), HOME);
+    assert_eq!(session.selected(), selection);
     assert!(session.app.cleanup_paths().is_empty());
 }
 

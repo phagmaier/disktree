@@ -30,6 +30,7 @@ const STORE_HASH_DIGITS: &[u8] = b"0123456789abcdfghijklmnpqrsvwxyz";
 
 pub const ROOT_ITEM: u32 = 0;
 pub const NO_PARENT: u32 = u32::MAX;
+pub(crate) const OTHER: &str = "Other";
 
 #[derive(Clone)]
 struct Item {
@@ -427,6 +428,14 @@ impl Tree {
 
     pub fn node_count(&self) -> usize {
         self.nodes.len()
+    }
+
+    pub(crate) fn nodes_from(&self, first: usize) -> impl Iterator<Item = NodeId> {
+        (first as u32..self.nodes.len() as u32).map(NodeId)
+    }
+
+    pub(crate) fn is_accounting(&self, id: NodeId) -> bool {
+        self.node(id).parent == Some(self.root()) && self.name(id) == OTHER
     }
 
     pub fn name(&self, id: NodeId) -> &str {
