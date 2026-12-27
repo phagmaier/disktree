@@ -10,7 +10,7 @@ The audience is one user on Hyprland. `nix-desktop` has a 1 TB spinning disk; `n
 
 ## Scope
 
-Required: Blocks map, disk totals, saved scans, the Largest, Changed, Reclaim and Nix tabs, true sizes, guarded cleanup, Graphite theme, a flake with a NixOS module, and replacing the package in Hermes.
+Required: Blocks map, disk totals, saved scans and manual refresh, the Largest, Changed, Reclaim and Nix tabs, search and file location actions, true sizes, guarded cleanup, Graphite theme, a flake with a NixOS module, and replacing the package in Hermes.
 
 Excluded: background services or timers, SSH and remote scanning, network shares, deleting outside the home folder, pruning Docker, a light theme, and publishing to nixpkgs.
 
@@ -18,24 +18,35 @@ Excluded: background services or timers, SSH and remote scanning, network shares
 
 ### Look and layout
 
-[prototypes/blocks.html](prototypes/blocks.html) is the accepted reference for layout, colours, type, density, motion and wording. The user chose it on 2026-12-26 over ring and column layouts. Its data is invented, and where it differs from this spec, the spec wins.
+[prototypes/blocks.html](prototypes/blocks.html) is the visual starting point. The user chose Blocks on 2026-12-26 over ring and column layouts. Keep its layout, typography and motion. Its data is invented; the refinements below take precedence over the prototype.
 
-- **Header:** free space as the largest text, used and total, a to-scale capacity bar split by kind, a legend with totals, scan status, and the cleanup button.
+- **Header:** free space is the largest text. Use finer units near full so 400 MB reads "400 MB free", not "0 GB free". Show used space, percentage used and total capacity, a to-scale bar split by kind with a clearly distinguishable free segment, the legend with totals, scan status, Refresh and cleanup.
+- **Cleanup button:** show a compact, inactive "Cleanup · 0" when there is nothing to review. With items queued, make "Review cleanup" and the queued size prominent. With only trash or Undo available, keep "Review trash" accessible.
 - **Map:** nested rectangles, area proportional to size on disk, up to four levels deep. Clicking a folder zooms in (420 ms ease-out); Backspace, Escape or the path bar goes up. With Hyprland's `animations:enabled` off, the switch the Hermes shell also follows, it changes at once. The app reads it at launch and whenever its window regains focus.
 - **Folder chains** with a single folder inside, such as `.local/share`, show as one block.
 - **Items too small to draw** still count toward their folder. Hovering or selecting a folder drawn with its contents says how many are missing and their total.
-- **Largest** lists the 14 biggest files in the open folder. Choosing one selects its block, opening the folder it is in when that block is too small to notice. If it is still too small to draw, the details say so.
-- **Colour means kind:** Nix `#5b8fe6`, apps and games `#d08a2a`, projects `#1f8f63`, media `#c45fa8`, system `#85838a`, mixed folders `#3a3a3f`. Known folders in the home folder have a fixed kind. Any other visible folder that holds `.git` or a project marker counts as projects, and the rest as apps. Diagonal stripes mean reclaimable. Red is only for the selection, the current tab and destructive or primary actions.
+- **Labels:** large blocks show a name and prominent size, medium blocks a name and smaller size, small blocks a useful name only. Leave tiny blocks unlabelled rather than showing fragments like "me…". Preserve meaningful file extensions when shortening names where space permits. Hover and keyboard selection still identify unlabelled blocks.
+- **Colour means kind:** use slightly softer versions of the Blocks palette consistently across the map, legend, bar and lists. Base colours: Nix `#5b8fe6`, apps and games `#d08a2a`, projects `#1f8f63`, media `#c45fa8`, system `#85838a`, mixed folders `#3a3a3f`. Keep small labels legible and diagonal reclaim stripes subtle but recognisable. Known folders in the home folder have a fixed kind. Any other visible folder that holds `.git` or a project marker counts as projects, and the rest as apps. Red is only for the selection, the current tab and destructive or primary actions.
+- **Selection:** pair the red map outline with a dark inner edge so it stands out on every kind. Hover outlines are light. Give selected rows a red left edge distinct from the hover background and keyboard focus. Keep proportional row bars; drop redundant separator lines.
 - **Other tokens** (surfaces, text, Archivo, square corners, no shadows) follow the Hermes design spec, `~/Hermes/docs/SPEC.md`, Design tokens. Colours come from the published Hermes theme when it is present, with these values built in as the fallback.
-- **Tabs:** Changed and Reclaim move to the whole disk and grey out unrelated blocks. Nix opens the store and greys out every package the slider's choice keeps.
-- **Store packages** are named without their hash. The details show the full path.
-- **Narrow windows:** below 1000 px wide, the side panel moves under the map.
-- **Keyboard:** arrows move between siblings, Enter opens, Backspace goes up and selects the folder just left, Space adds or removes the selection from the cleanup list. Focus is always visible.
+- **Panel:** lead with the useful number, not a second tab title. Largest shows the open folder's size and the count and location of the files listed. Changed shows net change and the comparison date. Reclaim shows potentially reclaimable space. Nix leads with what the current choice frees; keep the store total and breakdown visible. Explain missing or pending data instead of showing a misleading zero.
+- **Details:** when nothing is selected, use a one-line folder summary. It can expand to show the open folder's details and actions. Selecting an item expands its name, full path, size on disk, listed size when different, share of the current map, applicable notes and actions. Store package names omit the hash; their paths retain it.
+- **Narrow windows:** below 1000 px wide, compact the header and move the panel under the map. Let the user drag the divider or adjust it with the keyboard. Keep both panes usable as the window resizes, including during a refresh or with long paths.
+
+### Navigation and file discovery
+
+- **Tabs:** within a window, remember each tab's open folder and selection independently. Initially Largest opens home, Changed and Reclaim show the whole disk and Nix opens the store when available. Changed and Reclaim grey out unrelated blocks. Nix greys out packages the slider's choice keeps. Returning to a tab restores its place, even after a refresh, using the nearest surviving parent for a missing path. Explicit navigation to a result takes precedence over a remembered place.
+- **Legend:** choose a kind to dim other kinds without changing the map layout, totals, selection or cleanup list. Keep the active kind visible in the legend. This only narrows the current tab's highlights. Choose it again to clear it, or switch tabs to return to the new tab's normal highlighting.
+- **Largest** lists the 14 biggest files in the open folder. Choosing one selects its block, opening the folder it is in when that block is too small to notice. If it is still too small to draw, the details say so.
+- **Search:** Ctrl+F searches the whole displayed scan by file, folder or hash-free Nix package name. Match parts of names regardless of case. Show paths to distinguish duplicate names. Support arrows and Enter as well as clicking. Choosing a result reveals it in Largest, clearing any kind filter. Escape cancels without moving the map. Show no matches explicitly and never act on a stale result after a refresh.
+- **File actions:** "Copy path" copies the full absolute path. "Open containing folder" opens its parent in the desktop file manager, never the file itself. Offer these only for real paths, not accounting entries such as Other. Report failures without losing the selection.
+- **Keyboard:** on the map, arrows move between siblings, Enter opens, Backspace goes up and selects the folder just left, Space adds or removes the selection from the cleanup list. `?` shows the shortcuts, including search. Escape dismisses help or search before navigating up. Text entry never triggers map or cleanup shortcuts. Focus is always visible and returns to the previous control on dismissal.
 
 ### Scanning
 
 - Nothing runs unless the window is open. Closing it stops the scanner too.
 - On launch the last saved scan appears immediately, labelled with its date ("From 19 Dec, refreshing 40%"), while a refresh runs. Free and used space are always current. New results replace it without moving the user's place or selection. If the open folder no longer exists, the view moves to its nearest surviving parent.
+- Refresh beside the scan status starts a new scan without reopening the window. Keep the displayed results usable and the cleanup list and Undo history intact. Show a thin progress line when the percentage is known; hide it on completion. Don't start another scan during a scan, review or cleanup. A review opened during a scan still waits for it and rechecks the results.
 - The first launch has no saved scan, so the map fills in as folders are measured. Items whose parent folder hasn't been read yet are left out until it has.
 - A scan covers the root btrfs filesystem across its mounted subvolumes, plus `/boot`. Pseudo filesystems, network mounts and removable disks are skipped.
 - Each file's size is what it occupies on disk after compression. Hard links and shared extents count once, for the first name found; names in the Nix store's `.links` folder give way to the package that uses the file, and a file linked into several packages belongs to the one that stays longest. The detail panel also gives the listed size when it differs.
@@ -58,7 +69,7 @@ Excluded: background services or timers, SSH and remote scanning, network shares
 
 ### Reclaim
 
-Groups things that can go without losing the user's own work. Every entry says what removing it costs, and so do the details and the hover text of its block. In narrow windows the details leave it out to keep room for the list. Each group lists its 12 largest entries and counts the rest with their total.
+Label the estimate "Potentially reclaimable", not "Safe to reclaim". The panel says "Review what can be removed and what you'll lose." Every entry says what removing it costs, and so do the details and the hover text of its block. In narrow windows the details leave it out to keep room for the list. Each group lists its 12 largest entries and counts the rest with their total. Group descriptions must not promise that lost data, such as clipboard history, will be recreated.
 
 - **Build folders:** recognised by their project marker, such as `target` beside `Cargo.toml` or `node_modules` beside `package.json`. The name alone is not enough. Hidden folders directly in the home folder are skipped, because the `node_modules` of an installed app can't be rebuilt.
 - **Caches:** a fixed list of known locations, such as `~/.cache/*`, the Cargo registry and Steam's shader cache.
@@ -81,6 +92,8 @@ Groups things that can go without losing the user's own work. Every entry says w
 ### Cleanup
 
 Accidental deletion should be close to impossible.
+
+Separate the estimates for space freed by each permanent action now from space that moving files to trash can free only after emptying it. Don't count refused items or count the same bytes twice. Use a neutral hold button for moving to trash and red hold buttons for permanent actions. Show progress on each. Keep the action result and available Undo visible while scrolling, without covering the paths, controls or keyboard focus.
 
 1. The map and tabs only add to or remove from the cleanup list.
 2. Deletion happens only on the review screen, which lists full paths, sizes and consequences.
@@ -111,7 +124,7 @@ Rules that apply whatever the interface does:
 
 ## Decisions
 
-Chosen by the user: Blocks, the five features, no background process, pre-approved scanner access, and the cleanup flow.
+Chosen by the user: Blocks with the UI refinements above, the five features, no background process, pre-approved scanner access, and the cleanup flow.
 
 Delegated to the agent:
 
@@ -122,6 +135,9 @@ Delegated to the agent:
 
 ## Acceptance
 
+- At 1440×900 and 720×900 the native window keeps the header, map, list and actions accessible. At 720×900 with nothing selected, at least two complete Largest rows fit during a normal refresh with the default split. Resizing the split can reveal more without hiding the map.
+- Selection has a visible edge with at least 3:1 contrast against each category fill. Hovering another item doesn't obscure the selection or keyboard focus.
+- Opening Changed from a project and returning to Largest restores the project and selection. A search can distinguish two identically named files and reveal the chosen one; copying a Nix path includes its hash.
 - Launching with a saved scan shows the full map within one second on `nix-desktop` with a warm file cache.
 - A completed scan's total matches the used space btrfs reports to within 1%, counting "Other".
 - For a sample of compressed files and folders, sizes match `compsize`.

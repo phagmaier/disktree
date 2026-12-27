@@ -14,7 +14,7 @@ The result of a completed scan, stored in a file. Unrelated to btrfs snapshots, 
 
 ## Reclaimable
 
-Can be removed without losing the user's own work, because it can be rebuilt or downloaded again, or was already deleted. It may still cost time.
+A candidate for cleanup, not a promise that removing it is harmless or will free its full size. Some items can be rebuilt or downloaded again; others cost clipboard history, a chance to restore trashed files or the ability to roll back a generation.
 
 ## Cleanup list
 
